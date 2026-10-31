@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {canRemoveMember,requestMemberRemoval} from '../app/member-removal.ts';
+const me={id:1,role:'admin',active:1},member={id:2,name:'测试人员',role:'employee',active:1};
+assert(canRemoveMember(me,member));
+assert(!canRemoveMember(me,me));
+assert(!canRemoveMember({...me,role:'coordinator'},member));
+assert(!canRemoveMember(me,{...member,active:0}));
+const calls=[];
+assert.equal(await requestMemberRemoval(me,member,()=>false,async b=>calls.push(b)),false);
+assert.equal(calls.length,0);
+assert.equal(await requestMemberRemoval(me,me,()=>{throw Error('must not confirm self')},async b=>calls.push(b)),false);
+assert.equal(await requestMemberRemoval(me,member,message=>{assert(message.includes('历史项目、任务和绩效全部保留'));return true;},async b=>calls.push(b)),true);
+assert.deepEqual(calls,[{action:'member.delete',id:2}]);
+await assert.rejects(requestMemberRemoval(me,member,()=>true,async()=>{throw Error('保存失败')}),/保存失败/);
+console.log('PASS: delete entry permission, self-protection, cancel, confirmation, soft-delete action and failure propagation; no real data changed');

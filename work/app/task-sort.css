@@ -1,0 +1,31 @@
+.task-board-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.task-board-tools select {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .task-head,
+  .task-board-tools {
+    align-items: stretch;
+  }
+
+  .task-head {
+    gap: 8px;
+    flex-direction: column;
+  }
+
+  .task-board-tools {
+    justify-content: space-between;
+  }
+}

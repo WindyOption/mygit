@@ -1,0 +1,14 @@
+node_modules
+git
+.git
+backups
+certs
+scripts
+src
+public
+*.md
+.env
+.env.local
+.env.*.local
+package.json
+package-lock.json

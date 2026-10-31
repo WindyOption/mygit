@@ -1,0 +1,16 @@
+# 生产环境。启动时需要：
+#   -Dspring.profiles.active=prod
+# 或环境变量 SPRING_PROFILES_ACTIVE=prod
+# 域名变化时只改 IMAGE_HOST，不用重新改源码。地址必须以 / 结尾。
+spring:
+  jpa:
+    show-sql: false
+  h2:
+    console:
+      enabled: false
+
+image:
+  host: "${IMAGE_HOST:https://ohcolours.com/}"
+
+work:
+  cookie-secure: true

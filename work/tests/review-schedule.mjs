@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {matchesReviewWindow} from '../app/review-schedule.ts';
+import {assignedReview,reviewerId} from '../app/workflow.ts';
+const today='2026-09-06';
+assert.equal(matchesReviewWindow('2026-09-06T12:00','today',today),true);
+assert.equal(matchesReviewWindow('2026-09-05','today',today),true);
+assert.equal(matchesReviewWindow('2026-09-07','upcoming',today),true);
+assert.equal(matchesReviewWindow('','upcoming',today),false);
+assert.equal(matchesReviewWindow('','undated',today),true);
+assert.equal(reviewerId({reviewer_id:0},{reviewer_id:8}),8);
+assert.equal(reviewerId({reviewer_id:9},{reviewer_id:8}),9);
+assert.equal(assignedReview({id:8,role:'reviewer'}, {assignee_id:2,reviewer_id:0}, {reviewer_id:8}),true);
+assert.equal(assignedReview({id:8,role:'admin'}, {assignee_id:2,reviewer_id:9}, {reviewer_id:8}),false);
+assert.equal(assignedReview({id:8,role:'reviewer'}, {assignee_id:8,reviewer_id:8}, null),false);
+console.log('PASS: review date windows, task override, project inheritance, no self-review, no admin-all-tasks in personal schedule.');

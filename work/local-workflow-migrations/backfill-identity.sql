@@ -1,0 +1,4 @@
+-- Run once after 0002 on the backed-up local database; unresolved names retain ID 0.
+UPDATE work_projects SET owner_id=COALESCE((SELECT id FROM work_members WHERE name=work_projects.owner GROUP BY name HAVING count(*)=1),0);
+UPDATE work_projects SET executor_ids=COALESCE((SELECT json_group_array(id) FROM work_members WHERE name IN(SELECT value FROM json_each('['||replace(json_quote(replace(work_projects.executors,'、',',')),',','","')||']')) AND name IN(SELECT name FROM work_members GROUP BY name HAVING count(*)=1)),'[]');
+UPDATE work_tasks SET project_id=COALESCE((SELECT id FROM work_projects WHERE code=work_tasks.project_code),0),owner_id=COALESCE((SELECT id FROM work_members WHERE name=work_tasks.owner_name GROUP BY name HAVING count(*)=1),0),assignee_id=COALESCE((SELECT id FROM work_members WHERE email=work_tasks.assignee_email),(SELECT id FROM work_members WHERE work_tasks.assignee_email='' AND name=work_tasks.assignee_name GROUP BY name HAVING count(*)=1),0);

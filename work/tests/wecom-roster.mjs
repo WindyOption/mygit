@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import ts from 'typescript';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {roleName} from '../app/workflow.ts';
+const source=readFileSync(new URL('../app/page.tsx',import.meta.url),'utf8');
+const component=source.slice(source.indexOf('function WeComCenter('),source.indexOf('function TaskList('));
+const js=ts.transpileModule(component,{compilerOptions:{jsx:ts.JsxEmit.React,module:ts.ModuleKind.CommonJS}}).outputText;
+const Center=new Function('React','roleName',js+';return WeComCenter;')(React,roleName);
+const draw=members=>renderToStaticMarkup(React.createElement(Center,{members,tasks:[]}));
+const a={id:1,name:'在职甲',role:'employee',active:1},b={id:2,name:'已删除乙',role:'vendor',active:0};
+let html=draw([a,b]);assert(html.includes('在职甲'));assert(!html.includes('已删除乙'));assert(html.includes('<span>外包协作</span><b>0</b>'));
+html=draw([{...a,name:'改名甲',role:'vendor'},b,{id:3,name:'新成员丙',role:'team',active:1}]);
+assert(!html.includes('在职甲'));assert(html.includes('改名甲'));assert(html.includes('新成员丙'));assert(html.includes('<span>外包协作</span><b>1</b>'));
+html=draw([{...b,active:1}]);assert(html.includes('已删除乙'));
+assert(!draw([]).includes('class="matrix-row"'));
+console.log('PASS: live roster removal, addition, rename, role changes, reactivation and matching counts');

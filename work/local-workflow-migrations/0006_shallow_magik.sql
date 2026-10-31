@@ -1,0 +1,1 @@
+ALTER TABLE `work_tasks` ADD `is_rework` integer DEFAULT 0 NOT NULL;

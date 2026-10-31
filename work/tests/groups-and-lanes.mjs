@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {groupMembers,memberGroup} from '../app/member-groups.ts';
+import {taskLane} from '../app/task-lanes.ts';
+const members=[{role:'admin'},{role:'employee,coordinator'},{role:'employee,supervisor'},{role:'employee,reviewer'},{role:'employee'},{role:'team'},{role:'vendor'}];
+assert.deepEqual(groupMembers(members).map(g=>g.members.length),[3,2,1,1]);
+assert.equal(memberGroup({role:'reviewer,admin'}),'管理');
+assert.equal(groupMembers(members).flatMap(g=>g.members).length,members.length);
+const t={status:'待完成',is_urgent:0,progress:null,scheduled_at:'2026-09-16T09:00',due_at:'2026-09-18T18:00'};
+assert.equal(taskLane(t,'2026-09-16'),'today');
+assert.equal(taskLane({...t,scheduled_at:'2026-09-18'},'2026-09-16'),'upcoming');
+assert.equal(taskLane({...t,scheduled_at:'',due_at:''},'2026-09-16'),'today');
+assert.equal(taskLane({...t,scheduled_at:'2026-09-18',due_at:'2026-09-15'},'2026-09-16'),'today');
+assert.equal(taskLane({...t,progress:1},'2026-09-16'),'ongoing');
+for(const status of ['进行中','待审核','待修改'])assert.equal(taskLane({...t,status},'2026-09-16'),'ongoing');
+assert.equal(taskLane({...t,status:'待审核',is_urgent:1},'2026-09-16'),'urgent');
+assert.equal(taskLane({...t,status:'已完成',is_urgent:1},'2026-09-16'),'done');
+console.log('PASS: four member groups, exclusive task lanes, future/undated/overdue/review/archive');

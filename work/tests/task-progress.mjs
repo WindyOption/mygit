@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {projectProgress,chinaDay} from '../app/task-progress.ts';
+const p={id:1,status:'进行中',progress:27};
+assert.equal(projectProgress(p,[]).progress,27,'无任务项目保留原手动进度');
+let result=projectProgress(p,[{project_id:1,status:'进行中',progress:40,progress_updated_at:''},{project_id:1,status:'待完成',progress:null,progress_updated_at:''},{project_id:0,status:'已完成',progress:100}]);
+assert.equal(result.progress,20);assert.equal(result.progress_unreported_count,1);assert.equal(result.progress_task_count,2);
+result=projectProgress(p,[{project_id:1,status:'已完成',progress:null},{project_id:1,status:'进行中',progress:40,progress_updated_at:new Date().toISOString()}]);
+assert.equal(result.progress,70);assert.equal(result.progress_stale_count,0);
+assert.equal(chinaDay('2026-09-06T16:01:00Z'),'2026-09-07');
+console.log('PASS: task-average aggregation; unreported marker; completed 100%; standalone exclusion; China daily boundary.');

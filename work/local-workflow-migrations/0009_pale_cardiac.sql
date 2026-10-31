@@ -1,0 +1,1 @@
+ALTER TABLE `work_projects` ADD `executor_quantities` text DEFAULT '{}' NOT NULL;

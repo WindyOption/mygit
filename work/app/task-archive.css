@@ -1,0 +1,47 @@
+.task-archive-toggle {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 14px;
+  margin-top: 18px;
+  padding: 13px 16px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #edf2ef;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-archive-toggle b {
+  min-width: 24px;
+  padding: 2px 8px;
+  border-radius: 20px;
+  background: #fff;
+  text-align: center;
+  font-size: 11px;
+}
+
+.task-archive-toggle small {
+  color: var(--muted);
+}
+
+.completed-task-archive {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #f0f3f1;
+}
+
+.completed-task-archive .task-head {
+  display: none;
+}
+
+.empty-task-archive {
+  padding: 28px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+}

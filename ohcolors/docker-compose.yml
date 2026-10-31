@@ -1,0 +1,62 @@
+name: ohcolours
+
+services:
+  backend:
+    build:
+      context: ../nooldes
+      dockerfile: Dockerfile
+    image: ohcolours-backend:latest
+    container_name: ohcolours-backend
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+      IMAGE_HOST: ${IMAGE_HOST:-https://ohcolours.com/}
+      DB_USERNAME: ${DB_USERNAME:-noodles}
+      DB_PASSWORD: ${DB_PASSWORD:-noodles}
+      WORK_DB_URL: ${WORK_DB_URL:-jdbc:sqlite:/app/data/work.sqlite}
+      WORK_COOKIE_SECURE: ${WORK_COOKIE_SECURE:-true}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ${DATA_DIR:-../nooldes/data}:/app/data
+      - ${BACKUP_DIR:-../nooldes/backups}:/app/backups
+    networks:
+      - ohcolours-network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/group"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ohcolours-frontend:latest
+    container_name: ohcolours-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ${NGINX_CONF:-./nginx.conf}:/etc/nginx/conf.d/default.conf:ro
+      - ${CERT_DIR:-./certs}:/etc/nginx/cert:ro
+      - ${WORK_WEB_DIR:-./work/c2clab-test-20260906/dist-lan}:/usr/share/nginx/work:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - ohcolours-network
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  ohcolours-network:
+    driver: bridge

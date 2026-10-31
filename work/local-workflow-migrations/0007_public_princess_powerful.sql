@@ -1,0 +1,1 @@
+ALTER TABLE `work_tasks` ADD `performance_excluded` integer DEFAULT 0 NOT NULL;

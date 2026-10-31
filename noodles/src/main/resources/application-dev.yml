@@ -1,0 +1,13 @@
+# 本地开发。直接 mvn spring-boot:run 或 java -jar 会使用这份配置。
+spring:
+  jpa:
+    show-sql: true
+  h2:
+    console:
+      enabled: true
+
+image:
+  host: "${IMAGE_HOST:http://localhost:8080/}"
+
+work:
+  cookie-secure: false

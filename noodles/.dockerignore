@@ -1,0 +1,15 @@
+target/*
+!target/nooldes-*.jar
+data
+backups
+.git
+.idea
+.vscode
+*.md
+scripts
+HELP.md
+src
+pom.xml
+mvnw
+mvnw.cmd
+.mvn

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {containsSearch,projectMatchesSearch,taskMatchesSearch} from '../app/workspace-search.ts';
+const p={name:'夏书喜Glass',client:'FILA',owner:'瓜',notes:'背景调亮',final_date:'2099-12-31',can_see_final:false};
+const t={title:'临时改色',assignee_name:'强',effective_reviewer_name:'mia',notes:'袖口保持原样',status:'已完成',is_urgent:1};
+assert(projectMatchesSearch(p,' glass '));
+assert(projectMatchesSearch(p,'背景'));
+assert(taskMatchesSearch(t,'袖口'));
+assert(taskMatchesSearch(t,'MIA'));
+assert(taskMatchesSearch(t,'fila',p));
+assert(taskMatchesSearch(t,'加急'));
+assert(taskMatchesSearch(t,'已完成'));
+assert(!taskMatchesSearch(t,'2099-12-31',p));
+assert(projectMatchesSearch({...p,can_see_final:true},'2099-12-31'));
+assert(containsSearch('ＦＩＬＡ',['fila']));
+assert(containsSearch('   ',[]));
+assert(!containsSearch('甲乙',['甲','乙']));
+assert(!taskMatchesSearch(t,'不相关'));
+console.log('全局文字包含搜索、关联项目、归档状态、大小写及隐藏 Final 校验通过');

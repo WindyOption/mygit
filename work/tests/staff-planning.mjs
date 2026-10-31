@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {reviewProjects,executionOnDay,isUnscheduled,shiftDay} from '../app/staff-planning.ts';
+const projects=[{id:1,reviewer_id:2,start_date:'2026-09-01'},{id:2,reviewer_id:3,start_date:'2026-08-01'},{id:3,reviewer_id:2,start_date:''}];
+const task={id:1,project_id:1,assignee_id:8,reviewer_id:0,scheduled_at:'2026-09-01T10:00',due_at:'2026-09-03T18:00',status:'待完成'};
+const tasks=[task,{...task,id:2}];
+assert.deepEqual(reviewProjects(2,projects,tasks,'2026-09').map(p=>p.id),[1]);
+assert.deepEqual(reviewProjects(2,projects,tasks,'').map(p=>p.id),[3]);
+assert.equal(reviewProjects(9,projects,[{...task,reviewer_id:9}],'2026-09').length,1);
+assert.equal(reviewProjects(2,projects,tasks,'2026-08').length,0);
+assert.equal(executionOnDay(tasks,2,'2026-09-02').length,0,'reviewer not execution load');
+assert.equal(executionOnDay(tasks,8,'2026-09-01').length,2);
+assert.equal(executionOnDay(tasks,8,'2026-09-03').length,2);
+assert.equal(executionOnDay(tasks,8,'2026-09-04').length,0);
+assert.equal(executionOnDay([{...task,status:'已完成'}],8,'2026-09-02').length,0);
+assert.equal(isUnscheduled({...task,scheduled_at:''}),true);
+assert.equal(isUnscheduled({...task,due_at:'2026-08-01'}),true);
+assert.equal(shiftDay('2026-09-01',-1),'2026-08-31');
+console.log('审图项目去重、开始月份、执行人员负荷与异常日期测试通过');

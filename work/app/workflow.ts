@@ -1,0 +1,22 @@
+import {taskAssignedTo} from './task-assignees.ts';
+export type Person = {id:number;name:string;email:string;role:string;active?:number};
+export const roleLabels:Record<string,string>={admin:'管理员',employee:'内部员工',supervisor:'主管',coordinator:'项目统筹',reviewer:'审图人员',vendor:'外包协作',team:'线上团队'};
+export const hasRole=(m:Pick<Person,'role'>|null|undefined,...roles:string[])=>!!m&&m.role.split(',').some(r=>roles.includes(r));
+export const roleName=(role:string)=>role.split(',').map(r=>roleLabels[r]||r).join('、');
+export const canPlan=(m:Person|null)=>hasRole(m,'admin','coordinator');
+// Allocation permissions do not grant personnel deletion, progress editing, or Final access.
+export const canAllocate=(m:Person|null)=>hasRole(m,'admin','coordinator','supervisor');
+export const canClose=(m:Person|null)=>hasRole(m,'admin','supervisor');
+export const canLink=(m:Person|null,p?:any,tasks:any[]=[])=>!!m&&m.active!==0&&(hasRole(m,'admin','coordinator','supervisor')||owns(m,p)||(hasRole(m,'employee')&&internal(m)&&!!p&&((p.executor_ids||[]).includes(m.id)||tasks.some(t=>t.project_id===p.id&&taskAssignedTo(t,m.id)))));
+export const internal=(m:Person|null)=>!!m&&!hasRole(m,'vendor','team');
+export const owns=(m:Person|null,p:any)=>!!m&&internal(m)&&!!p&&p.owner_id===m.id;
+export const canSeeFinal=(m:Person|null,p:any)=>hasRole(m,'admin','coordinator')||owns(m,p);
+export const projectForViewer=(m:Person|null,p:any)=>({...p,final_date:canSeeFinal(m,p)?p.final_date:'',can_see_final:canSeeFinal(m,p)});
+export const canUpdateTaskProgress=(m:Person|null,t:any,p:any)=>hasRole(m,'admin','coordinator')||owns(m,p)||(!p&&internal(m)&&t.owner_id===m?.id);
+export const assigned=(m:Person|null,t:any)=>!!m&&taskAssignedTo(t,m.id);
+export const reviewerId=(t:any,p:any)=>Number(t.reviewer_id||p?.reviewer_id||0);
+export const assignedReview=(m:Person|null,t:any,p:any)=>!!m&&!assigned(m,t)&&hasRole(m,'admin','reviewer')&&reviewerId(t,p)===m.id;
+export const canReview=(m:Person|null,t:any,p:any)=>!!m&&!assigned(m,t)&&(hasRole(m,'admin')||(hasRole(m,'reviewer')&&reviewerId(t,p)===m.id));
+export const canSubmit=(m:Person|null,t:any,p:any)=>assigned(m,t)||hasRole(m,'admin')||(t.assignee_is_team&&(canPlan(m)||owns(m,p)|| (internal(m)&&t.owner_id===m?.id)));
+export const canSeeTask=(m:Person,t:any,p:any)=>hasRole(m,'admin','supervisor','coordinator')||assigned(m,t)||owns(m,p)||(internal(m)&&t.owner_id===m.id)||canReview(m,t,p);
+export const canSeeProject=(m:Person,p:any,tasks:any[])=>hasRole(m,'admin','supervisor','coordinator')||(hasRole(m,'admin','reviewer')&&p.reviewer_id===m.id)||owns(m,p)||(internal(m)&&(p.executor_ids||[]).includes(m.id))||tasks.some(t=>t.project_id===p.id&&canSeeTask(m,t,p));

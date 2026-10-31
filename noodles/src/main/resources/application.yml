@@ -1,0 +1,38 @@
+spring:
+  application:
+    name: nooldes
+  # 本地默认 dev。生产必须在启动参数或环境变量里改成 prod，见 application-prod.yml。
+  profiles:
+    active: dev
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 100MB
+  datasource:
+    url: "${DB_URL:jdbc:h2:file:./data/mydb;DB_CLOSE_ON_EXIT=FALSE}"
+    driver-class-name: org.h2.Driver
+    username: "${DB_USERNAME:noodles}"
+    password: "${DB_PASSWORD:noodles}"
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: false
+  h2:
+    console:
+      enabled: false
+      path: /h2-console
+
+server:
+  port: ${SERVER_PORT:8080}
+
+image:
+  storage:
+    directory: ${IMAGE_STORAGE_DIR:data/image}
+  # 拼进数据库的图片地址，必须以 / 结尾
+  host: "${IMAGE_HOST:http://localhost:8080/}"
+
+work:
+  datasource:
+    # 本机在 nooldes 目录启动时读 ./data/work.sqlite。Docker 里由 WORK_DB_URL 指到挂载的 /app/data。
+    url: ${WORK_DB_URL:jdbc:sqlite:./data/work.sqlite}
+  cookie-secure: ${WORK_COOKIE_SECURE:true}
