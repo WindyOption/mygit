@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readTaskId,taskDestination,taskUrl,taskNotice} from '../app/task-links.ts';
+assert.equal(readTaskId('https://work.ohcolours.com/'),null);
+for(const suffix of ['0','-1','1.5','abc','1%0D%0A','9999999999999999999','1&task=2'])assert.equal(readTaskId('https://work.ohcolours.com/?task='+suffix),0);
+assert.equal(readTaskId('https://work.ohcolours.com/?task=18'),18);
+assert.equal(taskDestination('https://work.ohcolours.com/admin?task=18&x-c2clab-test-member=3'),'/?task=18');
+assert.equal(taskUrl({id:18},'https://work.ohcolours.com/admin?token=secret&task=4'),'https://work.ohcolours.com/?task=18');
+assert.equal(taskUrl({id:18},'http://127.0.0.1:5190/admin'),'http://127.0.0.1:5190/?task=18');
+const notice=taskNotice({id:18,title:'颜色\n 细节修改',task_kind:'revision',is_urgent:true,due_at:'2026-10-27T18:00'},'https://work.ohcolours.com/admin');
+assert.equal(notice,'【修改 · 加急】颜色 细节修改\n截止时间：2026-10-27 18:00（北京时间）\nhttps://work.ohcolours.com/?task=18');
+assert.match(taskNotice({id:1,title:'新增两张',task_kind:'rework',due_at:'2026-10-27T10:00:00Z'},'https://work.ohcolours.com/'),/【加修】.*\n截止时间：2026-10-27 18:00/);
+assert.match(taskNotice({id:1,title:'普通任务'},'https://work.ohcolours.com/'),/截止时间：未设置/);
+assert.match(taskNotice({id:1,title:'日期无时分',due_at:'2026-10-27'},'https://work.ohcolours.com/'),/未设置具体时间/);
+assert.throws(()=>taskUrl({id:-1},'https://work.ohcolours.com/'),/编号/);
+console.log('PASS: ID-only task links, no credential/test identity leakage, safe return path, correct task information and Beijing deadline');

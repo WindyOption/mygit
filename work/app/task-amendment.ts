@@ -3,7 +3,7 @@
 export const taskAmendmentFields = ['title','quantity','scheduled_at','due_at','notes','assignee_quantities'] as const;
 export const taskAmendmentRevisionFields = [
  ...taskAmendmentFields,'id','project_id','project_code','assignee_id','assignee_ids',
- 'owner_id','reviewer_id','status','is_urgent','is_rework','reviewed_at','reviewed_by','review_note','submitted_at',
+ 'owner_id','reviewer_id','status','is_urgent','is_rework','reviewed_at','reviewed_by','review_note','submitted_at','task_kind',
 ] as const;
 
 export async function taskAmendmentVersion(task:Record<string,unknown>){

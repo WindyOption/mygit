@@ -1,6 +1,7 @@
 'use client';
-import {taskAssignedTo} from './task-assignees';
+import {quantityDisplay} from './quantity';
 import {useState} from 'react';
+import {taskAssignedTo} from './task-assignees';
 import {chinaDay} from './task-progress';
 import {executionOnDay,isUnscheduled,shiftDay,validDay} from './staff-planning';
 type Task={id:number;title:string;project_id:number;assignee_id:number;assignee_ids?:number[];reviewer_id:number;scheduled_at:string;due_at:string;status:string;is_urgent:number;quantity:string};
@@ -10,8 +11,32 @@ export default function ExecutionLoad({members,tasks,projects}:{members:Member[]
  const [start,setStart]=useState(today),[person,setPerson]=useState('all');
  const days=Array.from({length:7},(_,i)=>shiftDay(start,i));
  const pending=tasks.filter(t=>t.status!=='已完成');
- const people=members.filter(m=>(m.active===1||pending.some(t=>taskAssignedTo(t,m.id)))&&(m.role.split(',').some(r=>['employee','vendor','team'].includes(r))||tasks.some(t=>taskAssignedTo(t,m.id)))&&(person==='all'||m.id===Number(person)));
+ const executors=members.filter(m=>(m.active===1||pending.some(t=>taskAssignedTo(t,m.id)))&&(m.role.split(',').some(r=>['employee','vendor','team'].includes(r))||tasks.some(t=>taskAssignedTo(t,m.id))));
+ const people=executors.filter(m=>person==='all'||m.id===Number(person));
  const [picked,setPicked]=useState<{id:number;day:string}|null>(null);
  const detail=picked?picked.day==='unknown'?pending.filter(t=>taskAssignedTo(t,picked.id)&&isUnscheduled(t)):picked.day==='overdue'?pending.filter(t=>taskAssignedTo(t,picked.id)&&validDay(t.due_at)&&validDay(t.due_at)<today):executionOnDay(tasks,picked.id,picked.day):[];
- return <section className="execution-load"><div className="load-tools"><label>起始日期 <input type="date" value={start} onChange={e=>{if(validDay(e.target.value))setStart(e.target.value);setPicked(null);}}/></label><button onClick={()=>setStart(shiftDay(start,-7))}>上一周</button><button onClick={()=>setStart(today)}>今天</button><button onClick={()=>setStart(shiftDay(start,7))}>下一周</button><label>执行人员 <select value={person} onChange={e=>{setPerson(e.target.value);setPicked(null);}}><option value="all">全部执行人员</option>{members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label></div><p>仅统计未完结的执行任务，不统计审图安排。按开始至截止日期展示，同一任务可跨多天；待审核单列提示，不代表修图工时。无工时数据，不计算忙碌百分比。</p><div className="table-wrap"><table><thead><tr><th>执行人员</th>{days.map(d=><th key={d}>{d.slice(5)}{d===today?' · 今日':''}</th>)}<th>逾期未结</th><th>日期待补充</th></tr></thead><tbody>{people.map(m=><tr key={m.id}><th>{m.name}{!m.active?'（已停用）':''}{m.role==='team'?'（团队）':''}</th>{days.map(day=>{const ts=executionOnDay(tasks,m.id,day);return <td key={day}><button className={'load-cell '+(ts.length?'has-load':'')} onClick={()=>setPicked({id:m.id,day})}><strong>{ts.length?`${ts.length} 项`:'无已排任务'}</strong>{!!ts.filter(t=>t.is_urgent).length&&<span>加急 {ts.filter(t=>t.is_urgent).length}</span>}{!!ts.filter(t=>t.status==='待修改').length&&<span>待修改 {ts.filter(t=>t.status==='待修改').length}</span>}{!!ts.filter(t=>t.status==='待审核').length&&<small>待审核 {ts.filter(t=>t.status==='待审核').length}</small>}</button></td>;})}<td><button onClick={()=>setPicked({id:m.id,day:'overdue'})}>{pending.filter(t=>taskAssignedTo(t,m.id)&&validDay(t.due_at)&&validDay(t.due_at)<today).length}</button></td><td><button onClick={()=>setPicked({id:m.id,day:'unknown'})}>{pending.filter(t=>taskAssignedTo(t,m.id)&&isUnscheduled(t)).length}</button></td></tr>)}</tbody></table></div>{!people.length&&<p>暂无执行人员记录。</p>}<p>点击格子查看明细。“无已排任务”不等于空闲；还需核对逾期、缺失日期及尚未拆分的项目。加急和待修改可重叠，不相加。</p>{picked&&<section className="load-details"><h3>{members.find(m=>m.id===picked.id)?.name} · {picked.day==='unknown'?'日期待补充／异常':picked.day==='overdue'?'逾期未结':picked.day}</h3>{detail.length?detail.map(t=><article key={t.id}><strong>{t.title}</strong><span>{projects.find(p=>p.id===t.project_id)?.name||'独立任务'} · 数量 {t.quantity||'未填'} · {t.status}{t.is_urgent?' · 加急':''}</span><small>{t.scheduled_at?.replace('T',' ')||'未填开始'} → {t.due_at?.replace('T',' ')||'未填截止'}</small></article>):<p>暂无任务。</p>}</section>}</section>;
+ function changeStart(value:string){if(validDay(value))setStart(value);setPicked(null);}
+ function moveStart(value:string){setStart(value);setPicked(null);}
+ return <section className="execution-load">
+  <div className="load-tools">
+   <label>起始日期 <input type="date" value={start} onInput={e=>changeStart(e.currentTarget.value)} onChange={e=>changeStart(e.target.value)}/></label>
+   <button onClick={()=>moveStart(shiftDay(start,-7))}>上一周</button><button onClick={()=>moveStart(today)}>今天</button><button onClick={()=>moveStart(shiftDay(start,7))}>下一周</button>
+   <label>执行人员 <select value={person} onChange={e=>{setPerson(e.target.value);setPicked(null);}}><option value="all">全部执行人员</option>{executors.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+  </div>
+  <p>按任务开始至截止日期显示每天的任务名称，跨天任务会在各天列出。仅包含未完成的执行任务，不包含审图安排。</p>
+  <div className="table-wrap" role="region" aria-label="员工每日执行任务" tabIndex={0}><table>
+   <thead><tr><th scope="col">执行人员</th>{days.map(d=><th scope="col" key={d}>{d.slice(5)}{d===today?' · 今日':''}</th>)}<th scope="col">逾期未结</th><th scope="col">日期待补充</th></tr></thead>
+   <tbody>{people.map(m=><tr key={m.id}>
+    <th scope="row">{m.name}{!m.active?'（已停用）':''}{m.role.split(',').includes('team')?'（团队）':''}</th>
+    {days.map(day=>{const ts=executionOnDay(tasks,m.id,day);return <td key={day}>
+     {ts.length?<div className="load-cell has-load"><small className="load-count">{ts.length} 项任务</small><ul className="load-task-list">{ts.map(t=><li key={t.id}><button type="button" className="load-task" onClick={()=>setPicked({id:m.id,day})} aria-label={m.name+' '+day+' '+(t.title||'未命名任务')+'，查看当日明细'}><span className="load-task-name">{t.title||'未命名任务'}</span>{(!!t.is_urgent||t.status==='待修改'||t.status==='待审核')&&<small className={t.is_urgent?'load-urgent':''}>{[t.is_urgent?'加急':'',t.status==='待修改'||t.status==='待审核'?t.status:''].filter(Boolean).join(' · ')}</small>}</button></li>)}</ul></div>:<span className="load-empty">无已排任务</span>}
+    </td>;})}
+    <td><button type="button" aria-label={m.name+'的逾期未结任务'} onClick={()=>setPicked({id:m.id,day:'overdue'})}>{pending.filter(t=>taskAssignedTo(t,m.id)&&validDay(t.due_at)&&validDay(t.due_at)<today).length}</button></td>
+    <td><button type="button" aria-label={m.name+'的日期待补充任务'} onClick={()=>setPicked({id:m.id,day:'unknown'})}>{pending.filter(t=>taskAssignedTo(t,m.id)&&isUnscheduled(t)).length}</button></td>
+   </tr>)}</tbody>
+  </table></div>
+  {!people.length&&<p>暂无执行人员记录。</p>}
+  <p>点击任务名称查看当日明细；可左右滑动查看日期。未排期不代表空闲，还需核对逾期及日期待补充任务。</p>
+  {picked&&<section className="load-details" aria-live="polite"><h3>{members.find(m=>m.id===picked.id)?.name} · {picked.day==='unknown'?'日期待补充／异常':picked.day==='overdue'?'逾期未结':picked.day}</h3>{detail.length?detail.map(t=><article key={t.id}><strong>{t.title}</strong><span>{projects.find(p=>p.id===t.project_id)?.name||'独立任务'} · 数量 {quantityDisplay(t.quantity,'未填')} · {t.status}{t.is_urgent?' · 加急':''}</span><small>{t.scheduled_at?.replace('T',' ')||'未填开始'} → {t.due_at?.replace('T',' ')||'未填截止'}</small></article>):<p>暂无任务。</p>}</section>}
+ </section>;
 }

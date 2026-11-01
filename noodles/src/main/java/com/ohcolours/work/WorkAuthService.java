@@ -18,6 +18,7 @@ public class WorkAuthService {
     static final String COOKIE = "__Host-c2clab_session";
     static final String LOCAL_COOKIE = "c2clab_session";
     private static final int ITERATIONS = 600_000;
+    static final int SESSION_SECONDS = 30 * 24 * 60 * 60;
     private final String databaseUrl;
     private final boolean secureCookie;
     private final SecureRandom random = new SecureRandom();
@@ -72,7 +73,7 @@ public class WorkAuthService {
             String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
             long now = Instant.now().getEpochSecond();
             db.update("DELETE FROM lan_sessions WHERE expires<=?", now);
-            db.update("INSERT INTO lan_sessions(hash,member_id,expires) VALUES(?,?,?)", sha256(token), WorkRules.id(member.get("id")), now + 28800);
+            db.update("INSERT INTO lan_sessions(hash,member_id,expires) VALUES(?,?,?)", sha256(token), WorkRules.id(member.get("id")), now + SESSION_SECONDS);
             db.commit();
             return token;
         } catch (SQLException exception) {
@@ -142,7 +143,7 @@ public class WorkAuthService {
 
     public String cookie(String token, boolean clear) {
         String value = clear ? "" : token;
-        int age = clear ? 0 : 28800;
+        int age = clear ? 0 : SESSION_SECONDS;
         String secure = secureCookie ? " Secure;" : "";
         return cookieName() + "=" + value + ";" + secure + " HttpOnly; SameSite=Strict; Path=/; Max-Age=" + age;
     }

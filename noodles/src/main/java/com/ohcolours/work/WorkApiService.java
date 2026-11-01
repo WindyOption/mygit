@@ -20,6 +20,7 @@ import java.util.Set;
 
 @Service
 public class WorkApiService {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(WorkApiService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
     private final String databaseUrl;
     private final WorkAuthService auth;
@@ -35,19 +36,37 @@ public class WorkApiService {
         } catch (WorkHttp http) {
             throw http;
         } catch (Exception exception) {
+            LOG.error("Work data read failed", exception);
             throw new WorkHttp(503, "工作台数据暂不可用");
         }
     }
 
     public Map<String, Object> write(Map<String, Object> session, Map<String, Object> me, Map<String, Object> body) {
         try (WorkDb db = open()) {
-            apply(db, me, body);
-            return view(db, session, me);
+            if("performance.read".equals(body.get("action")))return performanceView(db,session,me,WorkRules.id(body.get("member_id")));
+            // Password reset owns a separate connection and transaction in WorkAuthService.
+            boolean transactional = !"member.resetPassword".equals(body.get("action"));
+            if (transactional) db.begin();
+            boolean quantitiesChanged = Set.of("project.save","task.save","task.delete","task.amend","task.quantities","task.split","member.handover","project.task.restore").contains(WorkRules.str(body.get("action")));
+            Map<Long,WorkQuantityReview.State> before = quantitiesChanged ? WorkQuantityReview.snapshot(db) : Map.of();
+            Map<String,Object> review=null;
+            if("project.quantities.prepare".equals(body.get("action")))review=WorkQuantityReview.prepare(db,me,body);
+            else apply(db, me, body);
+            if (quantitiesChanged) WorkQuantityReview.aggregateChanged(db, before);
+            if (transactional) db.commit();
+            var result=view(db, session, me);
+            if(review!=null)result.put("quantity_review",review);
+            if("project.save".equals(body.get("action"))){
+                var saved=db.one("SELECT id FROM work_projects WHERE code=?",map(body.get("project")).get("code"));
+                if(saved!=null)result.put("saved_project_id",saved.get("id"));
+            }
+            return result;
         } catch (WorkHttp http) {
             throw http;
         } catch (IllegalArgumentException exception) {
             throw WorkHttp.fail(exception.getMessage());
         } catch (Exception exception) {
+            LOG.error("Work data write failed for action {}", body.get("action"), exception);
             throw new WorkHttp(503, "工作台数据暂不可用");
         }
     }
@@ -58,6 +77,37 @@ public class WorkApiService {
         } catch (SQLException exception) {
             throw new WorkHttp(503, "工作台数据暂不可用");
         }
+    }
+
+    /** Performance access is independent of task allocation / project-owner privileges. */
+    @SuppressWarnings("unchecked")
+    private Map<String,Object> performanceView(WorkDb db,Map<String,Object> session,Map<String,Object> me,long requestedId)throws SQLException{
+        boolean all=WorkRules.hasRole(me,"admin","coordinator");long personId=requestedId==0?WorkRules.id(me.get("id")):requestedId;
+        if(!all&&personId!=WorkRules.id(me.get("id")))throw WorkHttp.fail("仅管理员和项目统筹可查看他人绩效",403);
+        Map<String,Object> data=view(db,session,me);
+        if(all&&requestedId==0)return data;
+        Snapshot raw=snapshot(db);var person=raw.members.stream().filter(m->WorkRules.id(m.get("id"))==personId).findFirst().orElseThrow(()->WorkHttp.fail("人员不存在",404));
+        List<Map<String,Object>> ownTasks=new ArrayList<>();Set<Long> projectIds=new LinkedHashSet<>(),reviewIds=new LinkedHashSet<>();
+        if(WorkRules.hasRole(person,"reviewer","admin"))for(var project:raw.projects){
+            if(WorkRules.id(project.get("reviewer_id"))==personId||raw.tasks.stream().anyMatch(t->WorkRules.id(t.get("project_id"))==WorkRules.id(project.get("id"))&&WorkRules.reviewerId(t,project)==personId))reviewIds.add(WorkRules.id(project.get("id")));
+        }
+        for(var task:(List<Map<String,Object>>)data.get("tasks"))if(WorkRules.taskAssigneeIds(task).contains(personId)){
+            var item=new LinkedHashMap<String,Object>(task);projectIds.add(WorkRules.id(task.get("project_id")));
+            if(!all){item.put("assignee_email",person.get("email"));item.put("assignee_emails",List.of(person.get("email")));}
+            if(!all&&WorkRules.isSharedTask(task)){
+                Object quantities=task.get("assignee_quantities");if(quantities instanceof String)quantities=WorkRules.parseJson(quantities,Map.of());
+                Object own=quantities instanceof Map<?,?> values?values.get(String.valueOf(personId)):null;
+                item.put("assignee_quantities",own==null?Map.of():Map.of(String.valueOf(personId),own));item.put("assignee_ids",List.of(personId));item.put("assignee_id",personId);item.put("assignee_name",person.get("name"));item.put("assignee_members",List.of(Map.of("id",personId,"name",person.get("name"))));item.put("quantity","");
+            }
+            ownTasks.add(item);
+        }
+        List<Map<String,Object>> ownProjects=new ArrayList<>();
+        for(var project:(List<Map<String,Object>>)data.get("projects"))if(projectIds.contains(WorkRules.id(project.get("id")))||reviewIds.contains(WorkRules.id(project.get("id")))){
+            var item=new LinkedHashMap<String,Object>(project);if(reviewIds.contains(WorkRules.id(project.get("id"))))item.put("performance_review_assignee_id",personId);
+            if(!all){item.put("executor_quantities",Map.of());item.put("quantity_history",List.of());item.put("deleted_tasks",List.of());}
+            ownProjects.add(item);
+        }
+        data.put("members",List.of(person));data.put("tasks",ownTasks);data.put("projects",ownProjects);return data;
     }
 
     private Map<String, Object> view(WorkDb db, Map<String, Object> session, Map<String, Object> me) throws SQLException {
@@ -85,15 +135,16 @@ public class WorkApiService {
             row.put("is_review_assigned", WorkRules.hasRole(me, "admin", "reviewer") && !WorkRules.assigned(me, task) && WorkRules.reviewerId(task, project) == WorkRules.id(me.get("id")));
             row.put("can_manage_quantities", WorkRules.isSharedTask(task) && (WorkRules.canAllocate(me) || WorkRules.owns(me, project)));
             row.put("assignee_members", assigneeMembers(task, all.members));
-            row.put("can_edit_task", WorkRules.canAllocate(me));
+            row.put("can_edit_task", WorkRules.canAllocate(me, project));
+            row.put("can_delete_task", WorkTaskDeletion.canDelete(me,task,project));
             row.put("can_manage_rework", WorkRules.truthy(task.get("is_rework")) && WorkRules.hasRole(me, "admin", "coordinator", "supervisor"));
-            row.put("can_update_progress", !"已完成".equals(task.get("status")) && (project == null || !"已完成".equals(project.get("status"))) && WorkRules.canUpdateTaskProgress(me, task, project));
-            row.put("can_edit_urgent", WorkRules.truthy(task.get("is_urgent")) && WorkRules.canAllocate(me) && (project == null || !"已完成".equals(project.get("status"))));
+            row.put("can_update_progress", !"已完成".equals(task.get("status")) && (WorkRules.projectTaskOpen(task, project)) && WorkRules.canUpdateTaskProgress(me, task, project));
+            row.put("can_edit_urgent", WorkRules.truthy(task.get("is_urgent")) && WorkRules.canAllocate(me, project) && (WorkRules.projectTaskOpen(task, project)));
             row.put("can_delete_urgent", WorkRules.truthy(task.get("is_urgent")) && WorkRules.hasRole(me, "admin"));
             row.put("recall_history", recalls.stream().filter(item -> WorkRules.id(item.get("task_id")) == WorkRules.id(task.get("id"))).toList());
-            row.put("can_recall", (project == null || !"已完成".equals(project.get("status"))) && "已完成".equals(task.get("status")) && !text(task.get("reviewed_at")).isBlank() && WorkRules.canReview(me, task, project));
-            row.put("can_submit", (project == null || !"已完成".equals(project.get("status"))) && WorkRules.canSubmit(me, task, project));
-            row.put("can_review", (project == null || !"已完成".equals(project.get("status"))) && WorkRules.canReview(me, task, project));
+            row.put("can_recall", (WorkRules.projectTaskOpen(task, project)) && "已完成".equals(task.get("status")) && !text(task.get("reviewed_at")).isBlank() && WorkRules.canReview(me, task, project));
+            row.put("can_submit", (WorkRules.projectTaskOpen(task, project)) && WorkRules.canSubmit(me, task, project));
+            row.put("can_review", (WorkRules.projectTaskOpen(task, project)) && WorkRules.canReview(me, task, project));
             tasks.add(row);
         }
         List<Map<String, Object>> projects = new ArrayList<>();
@@ -108,12 +159,35 @@ public class WorkApiService {
             }
             row.put("can_see_final", seeFinal);
             row.put("can_link", WorkRules.canLink(me, project, all.tasks));
+            row.put("can_allocate", WorkRules.canAllocate(me, project));
+            row.put("allocation_version", WorkAllocation.version(db, project));
+            row.put("quantity_check", WorkQuantityReview.status(db, project));
+            row.put("quantity_history",WorkRules.canAllocate(me,project)?WorkQuantityReview.history(db,project):List.of());
+            row.put("can_confirm_quantities", WorkRules.owns(me, project));
+            row.put("can_delete_tasks", WorkRules.hasRole(me,"admin")||WorkRules.owns(me,project));
+            row.put("deleted_tasks", WorkTaskDeletion.removed(db,me,project));
+            row.put("draft_due_soon", deadlineSoon(project.get("draft_date"), project));
+            row.put("final_due_soon", deadlineSoon(project.get("final_date"), project));
+            var projectTasks = all.tasks.stream().filter(t -> WorkRules.id(t.get("project_id")) == WorkRules.id(project.get("id")) && WorkRules.newTaskPerformanceExclusion(t)==0).toList();
+            row.put("revision_task_count",all.tasks.stream().filter(t->WorkRules.id(t.get("project_id"))==WorkRules.id(project.get("id"))&&"revision".equals(WorkRules.taskKind(t))).count());
+            row.put("rework_total",projectTasks.stream().filter(t->"rework".equals(WorkRules.taskKind(t))).map(t->{try{return WorkQuantity.number(t.get("quantity"));}catch(WorkHttp e){return java.math.BigDecimal.ZERO;}}).reduce(java.math.BigDecimal.ZERO,java.math.BigDecimal::add).toPlainString());
+            try {
+                var sum=projectTasks.stream().map(t->WorkQuantity.number(t.get("quantity"))).reduce(java.math.BigDecimal.ZERO,java.math.BigDecimal::add);
+                row.put("allocated_total",sum.toPlainString());
+                if(text(project.get("total_count")).isBlank()){
+                    row.put("quantity_balanced",false);row.put("quantity_warning","项目总张数未填写，待负责人补填");
+                }else{
+                    var target=WorkQuantity.number(project.get("total_count"));var difference=sum.subtract(target);
+                    row.put("quantity_balanced",difference.signum()==0);row.put("quantity_difference",difference.toPlainString());
+                    row.put("quantity_warning",difference.signum()==0?"":"任务合计 "+sum.toPlainString()+" 张，比项目登记"+(difference.signum()>0?"多 ":"少 ")+difference.abs().toPlainString()+" 张，待负责人二次确认");
+                }
+            }catch(WorkHttp invalid){row.put("quantity_balanced",false);row.putIfAbsent("allocated_total","待补正历史数量");row.put("quantity_warning","数量格式待补正");}
             projects.add(row);
         }
         List<Map<String, Object>> members;
         if (WorkRules.hasRole(me, "admin", "coordinator")) {
             members = all.members;
-        } else if (WorkRules.hasRole(me, "supervisor")) {
+        } else if (WorkRules.hasRole(me, "supervisor") || all.projects.stream().anyMatch(p -> WorkRules.owns(me, p))) {
             members = all.members.stream().map(member -> {
                 Map<String, Object> brief = new LinkedHashMap<>();
                 brief.put("id", member.get("id"));
@@ -144,9 +218,26 @@ public class WorkApiService {
         return payload;
     }
 
+    private boolean deadlineSoon(Object value, Map<String, Object> project) {
+        if ("已完成".equals(project.get("status")) || text(value).length() < 10) return false;
+        try { return !LocalDate.parse(text(value).substring(0, 10)).isAfter(LocalDate.now(ZoneOffset.ofHours(8)).plusDays(2)); }
+        catch (Exception invalid) { return false; }
+    }
+
     private void apply(WorkDb db, Map<String, Object> me, Map<String, Object> body) throws SQLException {
         String action = WorkRules.str(body.get("action"));
         boolean admin = WorkRules.hasRole(me, "admin");
+        if ("task.split".equals(action)) { WorkTaskSplit.split(db,me,WorkRules.id(body.get("id")),body.get("expected_version")); return; }
+        if ("project.task.restore".equals(action)) {
+            WorkTaskDeletion.restore(db,me,WorkRules.id(body.get("id")));
+            return;
+        }
+        if ("project.save".equals(action) && WorkRules.id(map(body.get("project")).get("dbId"))==0 && !WorkRules.hasRole(me,"admin","coordinator")) throw WorkHttp.fail("仅管理员和项目统筹可新建项目",403);
+        if ("project.allocate".equals(action)) throw WorkHttp.fail("请在项目编辑中分配任务和核对数量", 410);
+        if ("project.quantities.confirm".equals(action)) {
+            WorkQuantityReview.confirm(db, me, body);
+            return;
+        }
         if ("task.save".equals(action) || "task.delete".equals(action)) {
             Map<String, Object> task = map(body.get("task"));
             long id = "task.save".equals(action) ? WorkRules.id(task.get("dbId")) : WorkRules.id(body.get("id"));
@@ -154,11 +245,15 @@ public class WorkApiService {
             if (id != 0 && previous == null) {
                 throw WorkHttp.fail("任务不存在", 404);
             }
-            boolean rework = previous != null ? WorkRules.truthy(previous.get("is_rework")) : WorkRules.truthy(task.get("is_rework"));
-            if ("task.save".equals(action) && previous != null && WorkRules.truthy(task.get("is_rework")) != rework) {
-                throw WorkHttp.fail("不能更换任务分类");
+            WorkRules.taskKind(task);
+            Map<String, Object> project = previous == null
+                    ? db.one("SELECT * FROM work_projects WHERE code=?", text(task.get("project_code")))
+                    : db.one("SELECT * FROM work_projects WHERE id=?", WorkRules.id(previous.get("project_id")));
+            boolean allowed = "task.delete".equals(action) ? WorkTaskDeletion.canDelete(me,previous,project) : WorkRules.canAllocate(me, project);
+            if (previous != null && "task.save".equals(action)) {
+                Map<String, Object> target = db.one("SELECT * FROM work_projects WHERE code=?", text(task.get("project_code")));
+                if (!WorkRules.canAllocate(me, target)) allowed = false;
             }
-            boolean allowed = rework ? WorkRules.hasRole(me, "admin", "coordinator", "supervisor") : ("task.delete".equals(action) ? admin : WorkRules.canAllocate(me));
             if (!allowed) {
                 throw WorkHttp.fail("没有该任务的管理权限", 403);
             }
@@ -166,7 +261,7 @@ public class WorkApiService {
         if (Set.of("member.save", "member.create", "member.delete", "member.active", "member.handover", "member.resetPassword", "project.delete").contains(action) && !admin) {
             throw WorkHttp.fail("仅管理员可执行此操作", 403);
         }
-        if ("project.save".equals(action) && !WorkRules.canAllocate(me)) {
+        if ("project.save".equals(action) && !WorkRules.canAllocate(me, WorkRules.id(map(body.get("project")).get("dbId")) == 0 ? map(body.get("project")) : db.one("SELECT * FROM work_projects WHERE id=?", WorkRules.id(map(body.get("project")).get("dbId"))))) {
             throw WorkHttp.fail("仅主管、项目统筹或管理员可分配和编辑", 403);
         }
         if ("task.amend".equals(action)) {
@@ -220,14 +315,22 @@ public class WorkApiService {
             validateMember(db, me, map(body.get("member")));
         }
         if ("project.save".equals(action)) {
-            prepareProject(db, me, map(body.get("project")));
+            Map<String,Object> project = map(body.get("project"));
+            if (WorkRules.id(project.get("dbId")) != 0 && (project.containsKey("project_tasks") || project.containsKey("new_tasks") || project.containsKey("deleted_task_ids"))) {
+                var previous = db.one("SELECT * FROM work_projects WHERE id=?", WorkRules.id(project.get("dbId")));
+                if (previous == null) throw WorkHttp.fail("项目不存在", 404);
+                if (!WorkAllocation.version(db, previous).equals(project.get("expected_allocation_version"))) throw WorkHttp.fail("项目任务已变化，请重新打开项目编辑", 409);
+            }
+            prepareProject(db, me, project);
         }
         if ("task.save".equals(action)) {
             saveTask(db, me, map(body.get("task")));
             return;
         }
         if ("project.save".equals(action)) {
-            saveProject(db, map(body.get("project")));
+            Map<String,Object> project = map(body.get("project"));
+            saveProject(db, project);
+            saveProjectTasks(db, me, project);
         }
         if ("project.delete".equals(action)) {
             db.begin();
@@ -241,7 +344,7 @@ public class WorkApiService {
             }
         }
         if ("task.delete".equals(action)) {
-            db.update("DELETE FROM work_tasks WHERE id=?", WorkRules.id(body.get("id")));
+            WorkTaskDeletion.remove(db,me,WorkRules.id(body.get("id")),0);
         }
         if ("member.save".equals(action)) {
             Map<String, Object> member = map(body.get("member"));
@@ -258,9 +361,6 @@ public class WorkApiService {
     }
 
     private void amend(WorkDb db, Map<String, Object> me, Map<String, Object> body) throws SQLException {
-        if (!WorkRules.canAllocate(me)) {
-            throw WorkHttp.fail("仅主管、项目统筹或管理员可补充已完成任务资料", 403);
-        }
         Map<String, Object> input = map(body.get("task"));
         if (input.isEmpty() || !isSafeInteger(input.get("dbId"))) {
             throw WorkHttp.fail("请选择要编辑的已完成任务");
@@ -269,6 +369,7 @@ public class WorkApiService {
         if (task == null) {
             throw WorkHttp.fail("任务不存在", 404);
         }
+        if (!WorkRules.canAllocate(me, db.one("SELECT * FROM work_projects WHERE id=?", WorkRules.id(task.get("project_id"))))) throw WorkHttp.fail("没有本项目任务编辑权限", 403);
         if (!"已完成".equals(task.get("status"))) {
             throw WorkHttp.fail("任务已不在已完成归档中，请刷新后重新编辑", 409);
         }
@@ -287,6 +388,7 @@ public class WorkApiService {
             }
             values.put(key, input.containsKey(key) ? text(input.get(key)).trim() : text(task.get(key)));
         }
+        values.put("quantity", WorkQuantity.number(values.get("quantity")).toPlainString());
         if (values.get("title").isBlank()) {
             throw WorkHttp.fail("请填写任务名称");
         }
@@ -299,6 +401,7 @@ public class WorkApiService {
                 throw WorkHttp.fail("请填写有效的开始和截止时间");
             }
         }
+        WorkAllocation.requireStart(values.get("scheduled_at"));
         if (WorkRules.truthy(task.get("is_rework")) && values.get("scheduled_at").isBlank()) {
             throw WorkHttp.fail("加修任务必须保留开始时间，才能计入绩效");
         }
@@ -318,7 +421,7 @@ public class WorkApiService {
         boolean shared = WorkRules.isSharedTask(task) || !added.isEmpty();
         Map<String, String> previousQuantities = WorkRules.isSharedTask(task) ? stringMap(WorkRules.parseJson(task.get("assignee_quantities"), Map.of())) : new LinkedHashMap<>();
         if (!added.isEmpty() && !WorkRules.isSharedTask(task) && !original.isEmpty()) {
-            if (!text(task.get("quantity")).matches("\\d+(\\.\\d{1,2})?")) {
+            if (!text(task.get("quantity")).matches("\\d+(\\.0{1,2})?")) {
                 throw WorkHttp.fail("原任务数量不是纯数字，请先核实并保存原执行人的实际数量，再补录人员");
             }
             previousQuantities.put(String.valueOf(original.get(0)), text(task.get("quantity")));
@@ -412,7 +515,7 @@ public class WorkApiService {
             throw WorkHttp.fail("仅管理员、主管、项目统筹或项目负责人可填写团队个人数量", 403);
         }
         Map<String, String> quantities = WorkRules.normalizeQuantities(body.get("quantities"), WorkRules.taskAssigneeIds(task));
-        if (!WorkRules.json(body.get("expected_quantities")).equals(text(task.get("assignee_quantities")).isBlank() ? "{}" : text(task.get("assignee_quantities")))) {
+        if (!WorkQuantity.same(body.get("expected_quantities"), blankObject(task.get("assignee_quantities")))) {
             throw WorkHttp.fail("数量已更新，请刷新后再填写", 409);
         }
         int changed = db.update("UPDATE work_tasks SET assignee_quantities=? WHERE id=? AND assignee_quantities=?", WorkRules.json(quantities), WorkRules.id(task.get("id")), task.get("assignee_quantities"));
@@ -430,7 +533,7 @@ public class WorkApiService {
         if (!WorkRules.canUpdateTaskProgress(me, task, project)) {
             throw WorkHttp.fail("仅项目负责人、管理员或统筹可更新；独立任务由任务负责人更新", 403);
         }
-        if ("已完成".equals(task.get("status")) || (project != null && "已完成".equals(project.get("status")))) {
+        if ("已完成".equals(task.get("status")) || !WorkRules.projectTaskOpen(task,project)) {
             throw WorkHttp.fail("已完成任务或已完结项目的进度已锁定", 409);
         }
         if (!(body.get("progress") instanceof Number progress) || progress.intValue() != progress.doubleValue() || progress.intValue() < 0 || progress.intValue() > 100) {
@@ -439,7 +542,7 @@ public class WorkApiService {
         if (!(body.get("expected_version") instanceof Number version) || version.intValue() < 0 || version.intValue() != version.doubleValue()) {
             throw WorkHttp.fail("请刷新任务后重试", 409);
         }
-        int changed = db.update("UPDATE work_tasks SET progress=?,progress_updated_by=?,progress_updated_at=?,progress_version=progress_version+1 WHERE id=? AND progress_version=? AND status<>'已完成' AND NOT EXISTS(SELECT 1 FROM work_projects p WHERE p.id=work_tasks.project_id AND p.status='已完成')", progress.intValue(), WorkRules.id(me.get("id")), Instant.now().toString(), WorkRules.id(task.get("id")), version.intValue());
+        int changed = db.update("UPDATE work_tasks SET progress=?,progress_updated_by=?,progress_updated_at=?,progress_version=progress_version+1 WHERE id=? AND progress_version=? AND status<>'已完成' AND (task_kind IN ('rework','revision') OR NOT EXISTS(SELECT 1 FROM work_projects p WHERE p.id=work_tasks.project_id AND p.status='已完成'))", progress.intValue(), WorkRules.id(me.get("id")), Instant.now().toString(), WorkRules.id(task.get("id")), version.intValue());
         if (changed == 0) {
             throw WorkHttp.fail("进度已被其他人更新或任务已归档，请刷新后重试", 409);
         }
@@ -469,6 +572,7 @@ public class WorkApiService {
         if (!validLink(text(project.get("completion_preview_url")))) {
             throw WorkHttp.fail("请先填写完成小图链接");
         }
+        WorkQuantityReview.requireConfirmed(db, project);
         Map<String, Object> open = db.one("SELECT COUNT(*) n FROM work_tasks WHERE project_id=? AND status<>'已完成'", WorkRules.id(project.get("id")));
         if (WorkRules.id(open.get("n")) > 0) {
             throw WorkHttp.fail("项目仍有未审核通过的任务，请先完成审核", 409);
@@ -489,7 +593,7 @@ public class WorkApiService {
         if (!WorkRules.canReview(me, task, project)) {
             throw WorkHttp.fail("仅审图人员或管理员可撤回，执行人不能自行撤回", 403);
         }
-        if (project != null && "已完成".equals(project.get("status"))) {
+        if (!WorkRules.projectTaskOpen(task,project)) {
             throw WorkHttp.fail("整个项目已确认完结，不能单独撤回任务", 409);
         }
         if (!"已完成".equals(task.get("status")) || text(task.get("reviewed_at")).isBlank()) {
@@ -499,7 +603,7 @@ public class WorkApiService {
         if (reason.isBlank() || reason.length() > 1000) {
             throw WorkHttp.fail("请填写撤回原因（最多 1000 字）");
         }
-        String guard = "id=? AND status='已完成' AND reviewed_at=? AND NOT EXISTS(SELECT 1 FROM work_projects p WHERE p.id=work_tasks.project_id AND p.status='已完成')";
+        String guard = "id=? AND status='已完成' AND reviewed_at=? AND (task_kind IN ('rework','revision') OR NOT EXISTS(SELECT 1 FROM work_projects p WHERE p.id=work_tasks.project_id AND p.status='已完成'))";
         db.begin();
         try {
             db.update("INSERT INTO work_review_recalls(task_id,actor_id,actor_name,reason,created_at,previous_reviewer,previous_reviewed_at,previous_review_note) SELECT id,?,?,?,?,reviewed_by,reviewed_at,review_note FROM work_tasks WHERE " + guard, WorkRules.id(me.get("id")), me.get("name"), reason, Instant.now().toString(), WorkRules.id(task.get("id")), task.get("reviewed_at"));
@@ -524,7 +628,7 @@ public class WorkApiService {
             throw WorkHttp.fail("任务不存在", 404);
         }
         Map<String, Object> project = projectByCode(all.projects, WorkRules.str(task.get("project_code")));
-        if (project != null && "已完成".equals(project.get("status"))) {
+        if (!WorkRules.projectTaskOpen(task,project)) {
             throw WorkHttp.fail("项目已归档", 409);
         }
         if ("task.submit".equals(action)) {
@@ -534,8 +638,11 @@ public class WorkApiService {
             if (!Set.of("待完成", "进行中", "待修改").contains(WorkRules.str(task.get("status")))) {
                 throw WorkHttp.fail("当前状态不能重复提交", 409);
             }
+            WorkAllocation.requireStart(text(task.get("scheduled_at")));
             long reviewer = WorkRules.reviewerId(task, project);
-            if (!validReviewer(db, reviewer) || reviewer == 0) {
+            Map<String, Object> owner = project == null ? null : db.one("SELECT * FROM work_members WHERE id=? AND active=1", WorkRules.id(project.get("owner_id")));
+            boolean ownerCanReview = WorkRules.owns(owner, project) && !WorkRules.assigned(owner, task);
+            if ((!validReviewer(db, reviewer) || reviewer == 0) && !ownerCanReview) {
                 throw WorkHttp.fail("请先由统筹指定审图人员");
             }
             int changed = db.update("UPDATE work_tasks SET status='待审核',submitted_at=? WHERE id=? AND status=?", Instant.now().toString(), WorkRules.id(task.get("id")), task.get("status"));
@@ -557,6 +664,9 @@ public class WorkApiService {
         String note = text(body.get("note")).trim();
         if ("reject".equals(decision) && note.isBlank()) {
             throw WorkHttp.fail("退回修改时必须填写修改意见");
+        }
+        if ("approve".equals(decision)) {
+            WorkAllocation.requireStart(text(task.get("scheduled_at")));
         }
         int changed = db.update("UPDATE work_tasks SET status=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=? AND status='待审核'", "approve".equals(decision) ? "已完成" : "待修改", note, me.get("name"), Instant.now().toString(), WorkRules.id(task.get("id")));
         if (changed == 0) {
@@ -589,7 +699,8 @@ public class WorkApiService {
         if (!WorkRules.canSeeFinal(me, previous == null ? project : previous)) {
             project.put("final_date", previous == null ? "" : text(previous.get("final_date")));
         }
-        if (previous != null && project.containsKey("expected_executor_quantities") && !WorkRules.json(project.get("expected_executor_quantities")).equals(blankObject(previous.get("executor_quantities")))) {
+        if (previous != null && !WorkRules.canAllocate(me) && WorkRules.id(project.get("owner_id")) != WorkRules.id(previous.get("owner_id"))) throw WorkHttp.fail("项目负责人不能转移项目归属", 403);
+        if (previous != null && project.containsKey("expected_executor_quantities") && !WorkQuantity.same(project.get("expected_executor_quantities"), blankObject(previous.get("executor_quantities")))) {
             throw WorkHttp.fail("项目分图数量已更新，请重新打开项目编辑", 409);
         }
         if (previous != null && "已完成".equals(previous.get("status"))) {
@@ -613,10 +724,12 @@ public class WorkApiService {
         }
         project.put("owner_id", owner == null ? 0 : WorkRules.id(owner.get("id")));
         project.put("owner", owner == null ? "" : owner.get("name"));
+        Set<Long> historicalExecutors=new LinkedHashSet<>();
+        if(previous!=null)for(var task:db.query("SELECT * FROM work_tasks WHERE project_id=?",previous.get("id")))historicalExecutors.addAll(WorkRules.taskAssigneeIds(task));
         List<Map<String, Object>> people = new ArrayList<>();
         if (project.get("executor_ids") instanceof List<?> ids) {
             for (Object id : ids) {
-                people.add(resolvePerson(db, WorkRules.id(id), ""));
+                people.add(historicalExecutors.contains(WorkRules.id(id))?db.one("SELECT * FROM work_members WHERE id=?",WorkRules.id(id)):resolvePerson(db, WorkRules.id(id), ""));
             }
         } else {
             for (String name : text(project.get("executors")).split("[、,]")) {
@@ -639,6 +752,7 @@ public class WorkApiService {
     }
 
     private void saveProject(WorkDb db, Map<String, Object> project) throws SQLException {
+        if(!text(project.get("total_count")).isBlank())project.put("total_count",WorkQuantity.number(project.get("total_count")).toPlainString());
         String link = text(project.get("completion_preview_url")).trim();
         if (!link.isBlank() && !validLink(link)) {
             throw WorkHttp.fail("完成小图链接必须是 http 或 https 地址");
@@ -662,6 +776,7 @@ public class WorkApiService {
         if (duplicate != null) {
             throw WorkHttp.fail("项目编号 " + code + " 已存在，请更换编号", 409);
         }
+        project.put("code", code);
         if (WorkRules.id(project.get("dbId")) != 0) {
             db.update("UPDATE work_projects SET code=?,name=?,client=?,total_count=?,owner=?,priority=?,status=CASE WHEN status='已完成' THEN status ELSE ? END,executors=?,start_date=?,draft_date=?,final_date=?,progress=CASE WHEN status='已完成' THEN progress ELSE ? END,notes=?,completion_preview_url=?,reviewer_id=?,owner_id=?,executor_ids=?,executor_quantities=? WHERE id=?",
                     code, name, text(project.get("client")), text(project.get("total_count")), text(project.get("owner")), project.get("priority"), project.get("status"), text(project.get("executors")), text(project.get("start_date")), text(project.get("draft_date")), text(project.get("final_date")), WorkRules.id(project.get("progress")), text(project.get("notes")), link, WorkRules.id(project.get("reviewer_id")), WorkRules.id(project.get("owner_id")), project.get("executor_ids"), project.get("executor_quantities"), WorkRules.id(project.get("dbId")));
@@ -671,21 +786,87 @@ public class WorkApiService {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private void saveProjectTasks(WorkDb db, Map<String,Object> me, Map<String,Object> form) throws SQLException {
+        Map<String,Object> project = db.one("SELECT * FROM work_projects WHERE code=?", form.get("code"));
+        if (project == null) throw WorkHttp.fail("项目不存在",404);
+        if (!WorkRules.canAllocate(me,project)) throw WorkHttp.fail("没有本项目分配权限",403);
+        if (form.get("project_tasks") instanceof List<?> updates) {
+            for (Object row : updates) {
+                if (!(row instanceof Map<?,?> update)) throw WorkHttp.fail("任务明细格式错误");
+                Map<String,Object> task = db.one("SELECT * FROM work_tasks WHERE id=? AND project_id=?",WorkRules.id(update.get("id")),project.get("id"));
+                if (task == null) throw WorkHttp.fail("不能修改其他项目的任务",403);
+                String kind=update.containsKey("task_kind")?WorkRules.taskKind((Map<String,Object>)update):WorkRules.taskKind(task);
+                boolean urgent=update.containsKey("is_urgent")?WorkRules.truthy(update.get("is_urgent")):WorkRules.truthy(task.get("is_urgent"));
+                if("已完成".equals(project.get("status"))&&!"已完成".equals(task.get("status"))&&"normal".equals(kind))throw WorkHttp.fail("归档项目的后续任务不能改为普通修图",409);
+                if(!kind.equals(WorkRules.taskKind(task))){
+                    db.update("CREATE TABLE IF NOT EXISTS work_task_kind_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL,before_kind TEXT NOT NULL,after_kind TEXT NOT NULL,actor_id INTEGER NOT NULL,created_at TEXT NOT NULL)");
+                    db.update("INSERT INTO work_task_kind_changes(task_id,before_kind,after_kind,actor_id,created_at) VALUES(?,?,?,?,?)",task.get("id"),WorkRules.taskKind(task),kind,me.get("id"),Instant.now().toString());
+                }
+                String quantity=WorkQuantity.number(update.get("quantity")).toPlainString();
+                String title=update.containsKey("title")?WorkRules.str(update.get("title")).trim():WorkRules.str(task.get("title"));
+                if(title.isBlank()||title.length()>500)throw WorkHttp.fail("请填写有效任务名称（最多500字）");
+                String due=update.containsKey("due_at")?WorkRules.str(update.get("due_at")):WorkRules.str(task.get("due_at"));
+                if(!due.isBlank()&&!due.equals(WorkRules.str(task.get("due_at")))&&!validDate(due))throw WorkHttp.fail("请填写有效截止时间");
+                String start=WorkRules.str(update.get("scheduled_at"));
+                if (!start.isBlank() && !start.equals(WorkRules.str(task.get("scheduled_at")))) WorkAllocation.requireStart(start);
+                String personal=WorkRules.str(task.get("assignee_quantities"));
+                Map<String,Object> assignment=new LinkedHashMap<>(task);
+                if(update.containsKey("assignee_id"))assignment.put("assignee_id",update.get("assignee_id"));
+                if(update.containsKey("assignee_ids"))assignment.put("assignee_ids",update.get("assignee_ids"));
+                List<Long> oldIds=WorkRules.taskAssigneeIds(task),ids=WorkRules.taskAssigneeIds(assignment);
+                if(ids.isEmpty())throw WorkHttp.fail("每条任务至少需要一位执行人");
+                boolean reassigned=!oldIds.equals(ids);
+                List<Map<String,Object>> people=new ArrayList<>();
+                for(Long id:ids){
+                    var member=db.one("SELECT * FROM work_members WHERE id=?",id);
+                    if(member==null||(!oldIds.contains(id)&&WorkRules.id(member.get("active"))!=1))throw WorkHttp.fail("新执行人不存在或已停用");
+                    people.add(member);
+                }
+                if(WorkRules.isSharedTask(assignment))personal=WorkRules.json(WorkRules.normalizeQuantities(update.get("assignee_quantities"),ids));
+                else if(reassigned)personal="{}";
+                String nextStatus=reassigned&& !"已完成".equals(task.get("status"))?"待完成":WorkRules.str(task.get("status"));
+                if(reassigned){
+                    db.update("CREATE TABLE IF NOT EXISTS work_task_assignment_changes(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL,project_id INTEGER NOT NULL,before_ids TEXT NOT NULL,after_ids TEXT NOT NULL,actor_id INTEGER NOT NULL,created_at TEXT NOT NULL)");
+                    db.update("INSERT INTO work_task_assignment_changes(task_id,project_id,before_ids,after_ids,actor_id,created_at) VALUES(?,?,?,?,?,?)",task.get("id"),project.get("id"),WorkRules.json(oldIds),WorkRules.json(ids),me.get("id"),Instant.now().toString());
+                }
+                String reset=reassigned&& !"已完成".equals(task.get("status"))?",progress=NULL,progress_version=progress_version+1,progress_updated_at='',progress_updated_by=0,submitted_at='',reviewed_at='',reviewed_by='',review_note=''":"";
+                db.update("UPDATE work_tasks SET task_kind=?,is_rework=?,is_urgent=?,performance_excluded=?,title=?,quantity=?,scheduled_at=?,due_at=?,assignee_quantities=?,assignee_id=?,assignee_ids=?,assignee_name=?,assignee_email=?,status=?"+reset+" WHERE id=? AND project_id=?",kind,"rework".equals(kind)?1:0,urgent?1:0,"revision".equals(kind)?1:0,title,quantity,start,due,personal,ids.get(0),WorkRules.isSharedTask(assignment)?WorkRules.json(ids):"[]",String.join("、",people.stream().map(p->WorkRules.str(p.get("name"))).toList()),people.get(0).get("email"),nextStatus,task.get("id"),project.get("id"));
+            }
+        }
+        if (form.get("deleted_task_ids") instanceof List<?> removals) {
+            for(Long id:removals.stream().map(WorkRules::id).distinct().toList())WorkTaskDeletion.remove(db,me,id,WorkRules.id(project.get("id")));
+        }
+        if (form.get("new_tasks") instanceof List<?> additions) {
+            if (additions.size()>100) throw WorkHttp.fail("新增任务过多");
+            for (Object row : additions) {
+                if (!(row instanceof Map<?,?> draft)) throw WorkHttp.fail("新任务格式错误");
+                Map<String,Object> task = new LinkedHashMap<>((Map<String,Object>)draft);
+                task.remove("dbId");
+                task.put("project_code",project.get("code"));
+                task.put("owner_id",project.get("owner_id"));
+                task.put("owner_name",project.get("owner"));
+                saveTask(db,me,task);
+            }
+        }
+    }
+
     private void saveTask(WorkDb db, Map<String, Object> me, Map<String, Object> task) throws SQLException {
         Map<String, Object> previous = WorkRules.id(task.get("dbId")) == 0 ? null : db.one("SELECT * FROM work_tasks WHERE id=?", WorkRules.id(task.get("dbId")));
+        if(!task.containsKey("task_kind")&&previous!=null)task.put("task_kind",WorkRules.taskKind(previous));
+        String kind=WorkRules.taskKind(task);task.put("task_kind",kind);task.put("is_rework","rework".equals(kind));
         if (WorkRules.id(task.get("dbId")) != 0 && previous == null) {
             throw WorkHttp.fail("任务不存在", 404);
         }
         boolean resetReview = previous != null && Set.of("待审核", "已完成").contains(WorkRules.str(previous.get("status")));
-        if (resetReview && !WorkRules.truthy(previous.get("is_urgent")) && !WorkRules.truthy(previous.get("is_rework"))) {
+        if (resetReview && "已完成".equals(previous.get("status")) && !WorkRules.truthy(previous.get("is_urgent")) && !WorkRules.followUp(previous)) {
             throw WorkHttp.fail("待审核或已完成任务不能直接编辑，请先处理审核", 409);
         }
+        WorkAllocation.requireStart(text(task.get("scheduled_at")));
         if (WorkRules.truthy(task.get("is_rework")) && !text(task.get("scheduled_at")).matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}.*")) {
             throw WorkHttp.fail("加修任务必须填写有效开始时间，才能计入绩效");
         }
-        if (WorkRules.truthy(task.get("is_rework"))) {
-            task.put("is_urgent", false);
-        }
+        
         if (text(task.get("title")).trim().isBlank()) {
             throw WorkHttp.fail("请填写任务名称");
         }
@@ -698,16 +879,16 @@ public class WorkApiService {
         if (!validReviewer(db, WorkRules.id(task.get("reviewer_id")))) {
             throw WorkHttp.fail("所选人员没有审图权限");
         }
-        Map<String, Object> project = text(task.get("project_code")).isBlank() ? null : db.one("SELECT id,status FROM work_projects WHERE code=?", task.get("project_code"));
+        Map<String, Object> project = text(task.get("project_code")).isBlank() ? null : db.one("SELECT * FROM work_projects WHERE code=?", task.get("project_code"));
         if (!text(task.get("project_code")).isBlank() && project == null) {
             throw WorkHttp.fail("关联项目不存在");
         }
-        if (project != null && "已完成".equals(project.get("status"))) {
-            throw WorkHttp.fail("不能给已完成项目增加或编辑任务", 409);
+        if (!WorkRules.projectTaskOpen(task,project)) {
+            throw WorkHttp.fail("已归档项目只能新增加修或修改，普通任务请补正历史记录", 409);
         }
         if (previous != null && !text(previous.get("project_code")).isBlank() && !text(previous.get("project_code")).equals(text(task.get("project_code")))) {
             Map<String, Object> old = db.one("SELECT status FROM work_projects WHERE code=?", previous.get("project_code"));
-            if (old != null && "已完成".equals(old.get("status"))) {
+            if (old != null && "已完成".equals(old.get("status")) && !WorkRules.followUp(previous)) {
                 throw WorkHttp.fail("不能移动已归档项目的任务", 409);
             }
         }
@@ -718,7 +899,7 @@ public class WorkApiService {
         task.put("status", resetReview ? "待完成" : (previous == null ? "待完成" : previous.get("status")));
         if (previous != null && WorkRules.isSharedTask(previous)) {
             Object expected = task.containsKey("expected_assignee_quantities") ? task.get("expected_assignee_quantities") : task.get("assignee_quantities");
-            if (!WorkRules.json(expected == null ? Map.of() : expected).equals(blankObject(previous.get("assignee_quantities")))) {
+            if (!WorkQuantity.same(expected == null ? Map.of() : expected, blankObject(previous.get("assignee_quantities")))) {
                 throw WorkHttp.fail("个人数量已被更新，请关闭编辑窗口后重新打开", 409);
             }
         }
@@ -741,7 +922,18 @@ public class WorkApiService {
         }
         List<List<Map<String, Object>>> groups = assignmentGroups(people);
         Map<String, String> quantities = WorkRules.normalizeQuantities(task.get("assignee_quantities"), people.stream().map(person -> WorkRules.id(person.get("id"))).toList());
-        String guard = "id=? AND status=? AND reviewed_at=? AND assignee_quantities=? AND NOT EXISTS(SELECT 1 FROM work_projects p WHERE p.id=work_tasks.project_id AND p.status='已完成')";
+        if(people.size()>1 && people.stream().anyMatch(person->!quantities.containsKey(String.valueOf(person.get("id")))))throw WorkHttp.fail("请为每位执行人填写整数张数");
+        for (List<Map<String, Object>> group : groups) {
+            Map<String, Object> candidate = new LinkedHashMap<>(task);
+            boolean shared = false;
+            candidate.put("assignee_ids", shared ? group.stream().map(person -> WorkRules.id(person.get("id"))).toList() : List.of());
+            candidate.put("quantity", shared ? text(task.get("quantity")) : quantities.getOrDefault(String.valueOf(group.get(0).get("id")), text(task.get("quantity"))));
+            Map<String, String> kept = new LinkedHashMap<>();
+            for (var member : group) if (quantities.containsKey(String.valueOf(member.get("id")))) kept.put(String.valueOf(member.get("id")), quantities.get(String.valueOf(member.get("id"))));
+            candidate.put("assignee_quantities", kept);
+            WorkQuantity.number(candidate.get("quantity"));
+        }
+        String guard = "id=? AND status=? AND reviewed_at=? AND assignee_quantities=? AND (task_kind IN ('rework','revision') OR NOT EXISTS(SELECT 1 FROM work_projects p WHERE p.id=work_tasks.project_id AND p.status='已完成'))";
         List<Object> bindings = previous == null ? List.of() : List.of(WorkRules.id(previous.get("id")), previous.get("status"), text(previous.get("reviewed_at")), blankObject(previous.get("assignee_quantities")));
         db.begin();
         try {
@@ -760,9 +952,9 @@ public class WorkApiService {
                 args.add(0, WorkRules.newTaskPerformanceExclusion(task));
                 if (previous != null) {
                     args.addAll(bindings);
-                    db.update("INSERT INTO work_tasks(performance_excluded,project_code,title,assignee_name,assignee_email,owner_name,quantity,status,is_urgent,is_rework,scheduled_at,due_at,notes,reviewer_id,project_id,assignee_id,owner_id,assignee_ids,assignee_quantities) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM work_tasks WHERE " + guard, args.toArray());
+                    db.update("INSERT INTO work_tasks(performance_excluded,project_code,title,assignee_name,assignee_email,owner_name,quantity,status,is_urgent,is_rework,scheduled_at,due_at,notes,reviewer_id,project_id,assignee_id,owner_id,assignee_ids,assignee_quantities,task_kind) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM work_tasks WHERE " + guard, args.toArray());
                 } else {
-                    db.update("INSERT INTO work_tasks(performance_excluded,project_code,title,assignee_name,assignee_email,owner_name,quantity,status,is_urgent,is_rework,scheduled_at,due_at,notes,reviewer_id,project_id,assignee_id,owner_id,assignee_ids,assignee_quantities) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", args.toArray());
+                    db.update("INSERT INTO work_tasks(performance_excluded,project_code,title,assignee_name,assignee_email,owner_name,quantity,status,is_urgent,is_rework,scheduled_at,due_at,notes,reviewer_id,project_id,assignee_id,owner_id,assignee_ids,assignee_quantities,task_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", args.toArray());
                 }
             }
             if (previous != null) {
@@ -770,7 +962,7 @@ public class WorkApiService {
                 List<Object> args = taskValues(task, groups.get(0), quantities);
                 args.add(0, WorkRules.newTaskPerformanceExclusion(task));
                 args.addAll(bindings);
-                int changed = db.update("UPDATE work_tasks SET performance_excluded=?,project_code=?,title=?,assignee_name=?,assignee_email=?,owner_name=?,quantity=?,status=?,is_urgent=?,is_rework=?,scheduled_at=?,due_at=?,notes=?,reviewer_id=?,project_id=?,assignee_id=?,owner_id=?,assignee_ids=?,assignee_quantities=?" + reset + " WHERE " + guard, args.toArray());
+                int changed = db.update("UPDATE work_tasks SET performance_excluded=?,project_code=?,title=?,assignee_name=?,assignee_email=?,owner_name=?,quantity=?,status=?,is_urgent=?,is_rework=?,scheduled_at=?,due_at=?,notes=?,reviewer_id=?,project_id=?,assignee_id=?,owner_id=?,assignee_ids=?,assignee_quantities=?,task_kind=?" + reset + " WHERE " + guard, args.toArray());
                 if (changed == 0) {
                     db.rollback();
                     throw WorkHttp.fail("任务状态已变化，请刷新后重新编辑", 409);
@@ -787,7 +979,7 @@ public class WorkApiService {
 
     private List<Object> taskValues(Map<String, Object> task, List<Map<String, Object>> group, Map<String, String> quantities) {
         Map<String, Object> first = group.get(0);
-        boolean shared = WorkRules.hasRole(first, "team");
+        boolean shared = false;
         List<Long> ids = shared ? group.stream().map(person -> WorkRules.id(person.get("id"))).toList() : List.of();
         Map<String, String> kept = new LinkedHashMap<>();
         for (Long id : ids) {
@@ -802,7 +994,7 @@ public class WorkApiService {
         values.add(group.stream().map(person -> WorkRules.str(person.get("name"))).reduce((left, right) -> left + "、" + right).orElse(""));
         values.add(first.get("email"));
         values.add(text(task.get("owner_name")));
-        values.add(quantity);
+        values.add(WorkQuantity.number(quantity).toPlainString());
         values.add(task.get("status"));
         values.add(WorkRules.truthy(task.get("is_urgent")) ? 1 : 0);
         values.add(WorkRules.truthy(task.get("is_rework")) ? 1 : 0);
@@ -815,6 +1007,7 @@ public class WorkApiService {
         values.add(WorkRules.id(task.get("owner_id")));
         values.add(WorkRules.json(ids));
         values.add(WorkRules.json(kept));
+        values.add(WorkRules.taskKind(task));
         return values;
     }
 
@@ -838,9 +1031,12 @@ public class WorkApiService {
         List<Map<String, Object>> tasks = new ArrayList<>();
         for (Map<String, Object> task : db.query("SELECT * FROM work_tasks ORDER BY id DESC")) {
             Map<String, Object> row = new LinkedHashMap<>(task);
+            if(WorkRules.isSharedTask(task))row.put("split_version",WorkRules.amendmentVersion(task));
             if ("已完成".equals(task.get("status"))) {
                 row.put("completed_edit_version", WorkRules.amendmentVersion(task));
             }
+            row.put("task_kind",WorkRules.taskKind(task));
+            row.put("is_rework","rework".equals(WorkRules.taskKind(task))?1:0);
             row.put("performance_excluded", WorkRules.newTaskPerformanceExclusion(task));
             row.put("progress", "已完成".equals(task.get("status")) ? 100 : task.get("progress"));
             Map<String, Object> updater = memberById(members, WorkRules.id(task.get("progress_updated_by")));
@@ -913,12 +1109,8 @@ public class WorkApiService {
                 unique.add(member);
             }
         }
-        List<Map<String, Object>> online = unique.stream().filter(member -> WorkRules.hasRole(member, "team")).toList();
         List<List<Map<String, Object>>> groups = new ArrayList<>();
-        if (!online.isEmpty()) {
-            groups.add(online);
-        }
-        unique.stream().filter(member -> !WorkRules.hasRole(member, "team")).forEach(member -> groups.add(List.of(member)));
+        unique.forEach(member -> groups.add(List.of(member)));
         return groups;
     }
 
@@ -1029,7 +1221,7 @@ public class WorkApiService {
     }
 
     private WorkDb open() throws SQLException {
-        return new WorkDb(databaseUrl);
+        WorkDb db=new WorkDb(databaseUrl);try{WorkTaskKind.ensure(db);return db;}catch(SQLException e){db.close();throw e;}
     }
 
     private record Snapshot(List<Map<String, Object>> projects, List<Map<String, Object>> tasks, List<Map<String, Object>> members) {

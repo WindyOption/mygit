@@ -14,6 +14,7 @@ import java.util.Map;
 /** 每次请求单独打开工作台 SQLite，不接入主站的 H2 数据源。 */
 public final class WorkDb implements AutoCloseable {
     private final Connection connection;
+    private int transactionDepth;
 
     public WorkDb(String url) throws SQLException {
         connection = DriverManager.getConnection(url);
@@ -49,18 +50,27 @@ public final class WorkDb implements AutoCloseable {
     }
 
     public void begin() throws SQLException {
-        connection.setAutoCommit(false);
+        if (transactionDepth++ == 0) {
+            try (var statement = connection.createStatement()) { statement.execute("BEGIN IMMEDIATE"); }
+        }
+    }
+
+    public void schema(String sql) throws SQLException {
+        try(var statement=connection.createStatement()){statement.execute(sql);}
     }
 
     public void commit() throws SQLException {
-        connection.commit();
-        connection.setAutoCommit(true);
+        if (transactionDepth > 0 && --transactionDepth == 0) {
+            try (var statement = connection.createStatement()) { statement.execute("COMMIT"); }
+        }
     }
 
     public void rollback() {
         try {
-            connection.rollback();
-            connection.setAutoCommit(true);
+            if (transactionDepth > 0) {
+                try (var statement = connection.createStatement()) { statement.execute("ROLLBACK"); }
+                transactionDepth = 0;
+            }
         } catch (SQLException ignored) {
             // 回滚失败时连接会在 close 时结束。
         }
@@ -76,6 +86,7 @@ public final class WorkDb implements AutoCloseable {
 
     @Override
     public void close() throws SQLException {
+        rollback();
         connection.close();
     }
 }

@@ -26,7 +26,7 @@ public final class WorkRules {
     public static final List<String> AMENDMENT_REVISION_FIELDS = List.of(
             "title", "quantity", "scheduled_at", "due_at", "notes", "assignee_quantities",
             "id", "project_id", "project_code", "assignee_id", "assignee_ids",
-            "owner_id", "reviewer_id", "status", "is_urgent", "is_rework", "reviewed_at", "reviewed_by", "review_note", "submitted_at");
+            "owner_id", "reviewer_id", "status", "is_urgent", "is_rework", "reviewed_at", "reviewed_by", "review_note", "submitted_at", "task_kind");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private WorkRules() {
@@ -57,6 +57,10 @@ public final class WorkRules {
         return hasRole(member, "admin", "coordinator", "supervisor");
     }
 
+    public static boolean canAllocate(Map<String, Object> member, Map<String, Object> project) {
+        return canAllocate(member) || owns(member, project);
+    }
+
     public static boolean canClose(Map<String, Object> member) {
         return hasRole(member, "admin", "supervisor");
     }
@@ -85,7 +89,7 @@ public final class WorkRules {
         if (member == null || assigned(member, task)) {
             return false;
         }
-        return hasRole(member, "admin") || (hasRole(member, "reviewer") && reviewerId(task, project) == id(member.get("id")));
+        return hasRole(member, "admin") || owns(member, project) || (hasRole(member, "reviewer") && reviewerId(task, project) == id(member.get("id")));
     }
 
     public static boolean canSubmit(Map<String, Object> member, Map<String, Object> task, Map<String, Object> project) {
@@ -191,20 +195,28 @@ public final class WorkRules {
                 raw = input.get(id.intValue());
             }
             String quantity = raw == null ? "" : String.valueOf(raw).trim();
-            if (!quantity.isEmpty() && !quantity.matches("\\d+(\\.\\d{1,2})?")) {
-                throw new IllegalArgumentException("个人实际数量请填写非负数字，最多两位小数");
+            if (!quantity.isEmpty() && !quantity.matches("\\d+(\\.0{1,2})?")) {
+                throw new IllegalArgumentException("个人实际数量请填写非负整数，不支持小数");
             }
             if (!quantity.isEmpty()) {
-                result.put(String.valueOf(id), quantity);
+                result.put(String.valueOf(id), WorkQuantity.number(quantity).toPlainString());
             }
         }
         return result;
     }
 
     public static int newTaskPerformanceExclusion(Map<String, Object> task) {
-        boolean linked = id(task.get("project_id")) > 0 || !str(task.get("project_code")).trim().isEmpty();
-        return !linked && truthy(task.get("is_urgent")) && !truthy(task.get("is_rework")) ? 1 : 0;
+        return "revision".equals(taskKind(task)) ? 1 : 0;
     }
+
+    public static String taskKind(Map<String,Object> task){
+        String kind=str(task.get("task_kind"));
+        if(kind.isBlank())return truthy(task.get("is_rework"))?"rework":"normal";
+        if(!Set.of("normal","rework","revision").contains(kind))throw WorkHttp.fail("请选择普通修图、加修或修改任务");
+        return kind;
+    }
+    public static boolean followUp(Map<String,Object> task){return !"normal".equals(taskKind(task));}
+    public static boolean projectTaskOpen(Map<String,Object> task,Map<String,Object> project){return project==null||!"已完成".equals(project.get("status"))||followUp(task);}
 
     public static String amendmentVersion(Map<String, Object> task) {
         List<Object> values = new ArrayList<>();
