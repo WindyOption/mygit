@@ -10,6 +10,7 @@ trap 'rm -f "$temp/archive.zip"; rmdir "$temp"' EXIT
 echo "Backing up $PWD ..."
 # Let find prune directories. NUL separators also handle newlines in filenames.
 find -E . -mindepth 1 \
+    \( -type d -path './noodles/data/image' -prune \) -o \
     \( -type d \( -name '.*' -o -iname node_modules -o -iname dist \
         -o -iname dist-lan -o -iname target -o -iname __pycache__ \) -prune \) -o \
     \( -type d -o -type f \) \
