@@ -163,7 +163,7 @@ public class WorkApiService {
             row.put("allocation_version", WorkAllocation.version(db, project));
             row.put("quantity_check", WorkQuantityReview.status(db, project));
             row.put("quantity_history",WorkRules.canAllocate(me,project)?WorkQuantityReview.history(db,project):List.of());
-            row.put("can_confirm_quantities", WorkRules.owns(me, project));
+            row.put("can_confirm_quantities", WorkRules.canConfirmQuantities(me, project));
             row.put("can_delete_tasks", WorkRules.hasRole(me,"admin")||WorkRules.owns(me,project));
             row.put("deleted_tasks", WorkTaskDeletion.removed(db,me,project));
             row.put("draft_due_soon", deadlineSoon(project.get("draft_date"), project));
@@ -175,11 +175,11 @@ public class WorkApiService {
                 var sum=projectTasks.stream().map(t->WorkQuantity.number(t.get("quantity"))).reduce(java.math.BigDecimal.ZERO,java.math.BigDecimal::add);
                 row.put("allocated_total",sum.toPlainString());
                 if(text(project.get("total_count")).isBlank()){
-                    row.put("quantity_balanced",false);row.put("quantity_warning","项目总张数未填写，待负责人补填");
+                    row.put("quantity_balanced",false);row.put("quantity_warning","项目总张数未填写，请补填后核对");
                 }else{
                     var target=WorkQuantity.number(project.get("total_count"));var difference=sum.subtract(target);
                     row.put("quantity_balanced",difference.signum()==0);row.put("quantity_difference",difference.toPlainString());
-                    row.put("quantity_warning",difference.signum()==0?"":"任务合计 "+sum.toPlainString()+" 张，比项目登记"+(difference.signum()>0?"多 ":"少 ")+difference.abs().toPlainString()+" 张，待负责人二次确认");
+                    row.put("quantity_warning",difference.signum()==0?"":"任务合计 "+sum.toPlainString()+" 张，比项目登记"+(difference.signum()>0?"多 ":"少 ")+difference.abs().toPlainString()+" 张，待二次确认");
                 }
             }catch(WorkHttp invalid){row.put("quantity_balanced",false);row.putIfAbsent("allocated_total","待补正历史数量");row.put("quantity_warning","数量格式待补正");}
             projects.add(row);

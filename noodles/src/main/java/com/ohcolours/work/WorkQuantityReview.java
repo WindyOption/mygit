@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 
-/** Keep declared project quantities until its owner completes two distinct confirmations. */
+/** Keep declared project quantities until an authorized reviewer completes two distinct confirmations. */
 public final class WorkQuantityReview {
     private WorkQuantityReview() {}
     public record State(String signature,int taskCount) {}
@@ -63,19 +63,23 @@ public final class WorkQuantityReview {
     public static Map<String,Object> status(WorkDb db,Map<String,Object> project)throws SQLException{
         String version=signature(db,project);Map<String,Object> saved=null;
         if(db.one("SELECT name FROM sqlite_master WHERE type='table' AND name='work_quantity_checks'")!=null)saved=db.one("SELECT * FROM work_quantity_checks WHERE project_id=?",project.get("id"));
-        boolean confirmed=saved!=null&&version.equals(saved.get("signature"))&&WorkRules.id(project.get("owner_id"))==WorkRules.id(saved.get("actor_id"));
-        if(confirmed)confirmed=db.one("SELECT name FROM sqlite_master WHERE type='table' AND name='work_quantity_review_audit'")!=null&&db.one("SELECT id FROM work_quantity_review_audit WHERE project_id=? AND actor_id=? AND signature_after=? LIMIT 1",project.get("id"),project.get("owner_id"),version)!=null;
+        // The owner is part of the signature. Match the audit to the actual signer,
+        // including managers who verified a project owned by someone else.
+        boolean confirmed = saved != null && version.equals(saved.get("signature"))
+                && db.one("SELECT name FROM sqlite_master WHERE type='table' AND name='work_quantity_review_audit'") != null
+                && db.one("SELECT id FROM work_quantity_review_audit WHERE project_id=? AND actor_id=? AND signature_after=? AND confirmed_at=? LIMIT 1",
+                        project.get("id"), saved.get("actor_id"), version, saved.get("checked_at")) != null;
         return Map.of("confirmed",confirmed,"version",version,"checked_at",confirmed?WorkRules.str(saved.get("checked_at")):"","checked_by",confirmed?WorkRules.str(saved.get("actor_name")):"");
     }
     public static List<Map<String,Object>> history(WorkDb db,Map<String,Object> project)throws SQLException{
         if(db.one("SELECT name FROM sqlite_master WHERE type='table' AND name='work_quantity_review_audit'")==null)return List.of();
         return db.query("SELECT actor_name,declared_total,task_total,difference,confirmed_at FROM work_quantity_review_audit WHERE project_id=? ORDER BY id DESC LIMIT 10",project.get("id"));
     }
-    private static Map<String,Object> ownedProject(WorkDb db,Map<String,Object> me,Map<String,Object> body)throws SQLException{
+    private static Map<String,Object> projectForReview(WorkDb db,Map<String,Object> me,Map<String,Object> body)throws SQLException{
         var project=db.one("SELECT * FROM work_projects WHERE id=?",WorkRules.id(body.get("id")));if(project==null)throw WorkHttp.fail("项目不存在",404);
-        if(!WorkRules.owns(me,project))throw WorkHttp.fail("须由本项目负责人完成两次数量确认",403);
+        if(!WorkRules.canConfirmQuantities(me,project))throw WorkHttp.fail("仅管理人员或本项目负责人可核对数量",403);
         if(!signature(db,project).equals(body.get("expected_version")))throw WorkHttp.fail("项目张数或任务分配已变化，请重新核对",409);
-        if(WorkRules.str(project.get("total_count")).isBlank())throw WorkHttp.fail("请先由项目负责人补填项目总张数并保存，再核对");
+        if(WorkRules.str(project.get("total_count")).isBlank())throw WorkHttp.fail("请先补填项目总张数并保存，再核对");
         WorkQuantity.number(project.get("total_count"));return project;
     }
     private static BigDecimal validatedTotal(WorkDb db,Map<String,Object> project)throws SQLException{
@@ -89,14 +93,14 @@ public final class WorkQuantityReview {
         return total;
     }
     public static Map<String,Object> prepare(WorkDb db,Map<String,Object> me,Map<String,Object> body)throws SQLException{
-        var project=ownedProject(db,me,body);BigDecimal total=validatedTotal(db,project),declared=WorkQuantity.number(project.get("total_count"));String version=signature(db,project);
+        var project=projectForReview(db,me,body);BigDecimal total=validatedTotal(db,project),declared=WorkQuantity.number(project.get("total_count"));String version=signature(db,project);
         ensure(db);String token=UUID.randomUUID().toString(),expires=Instant.now().plusSeconds(900).toString();
         db.update("UPDATE work_quantity_review_challenges SET consumed_at=? WHERE project_id=? AND actor_id=? AND consumed_at=''",Instant.now().toString(),project.get("id"),me.get("id"));
         db.update("INSERT INTO work_quantity_review_challenges(token_hash,project_id,actor_id,signature,expires_at) VALUES(?,?,?,?,?)",hash(token),project.get("id"),me.get("id"),version,expires);
         return Map.of("token",token,"version",version,"project_id",project.get("id"),"project_total",declared.toPlainString(),"task_total",total.toPlainString(),"difference",total.subtract(declared).toPlainString(),"mismatch",declared.compareTo(total)!=0,"expires_at",expires);
     }
     public static void confirm(WorkDb db,Map<String,Object> me,Map<String,Object> body)throws SQLException{
-        var project=ownedProject(db,me,body);ensure(db);String version=signature(db,project);
+        var project=projectForReview(db,me,body);ensure(db);String version=signature(db,project);
         var challenge=db.one("SELECT * FROM work_quantity_review_challenges WHERE token_hash=? AND project_id=? AND actor_id=? AND consumed_at=''",hash(WorkRules.str(body.get("review_token"))),project.get("id"),me.get("id"));
         if(challenge==null||!version.equals(challenge.get("signature"))||!Instant.parse(WorkRules.str(challenge.get("expires_at"))).isAfter(Instant.now()))throw WorkHttp.fail("请先完成第1次核对，再进行第2次确认；已变化或过期时需重新核对",409);
         if(!Boolean.TRUE.equals(body.get("acknowledge_difference")))throw WorkHttp.fail("请再次确认以任务合计更新项目总张数");
@@ -108,6 +112,6 @@ public final class WorkQuantityReview {
         db.update("INSERT INTO work_quantity_checks(project_id,signature,actor_id,actor_name,checked_at) VALUES(?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET signature=excluded.signature,actor_id=excluded.actor_id,actor_name=excluded.actor_name,checked_at=excluded.checked_at",project.get("id"),after,me.get("id"),me.get("name"),now);
     }
     public static void requireConfirmed(WorkDb db,Map<String,Object> project)throws SQLException{
-        if(!Boolean.TRUE.equals(status(db,project).get("confirmed")))throw WorkHttp.fail("请先由项目负责人完成两次数量确认",409);
+        if(!Boolean.TRUE.equals(status(db,project).get("confirmed")))throw WorkHttp.fail("请先由管理人员或本项目负责人完成两次数量确认",409);
     }
 }

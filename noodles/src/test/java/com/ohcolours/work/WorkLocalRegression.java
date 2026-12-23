@@ -43,7 +43,21 @@ public final class WorkLocalRegression {
   check(total(1).isBlank()&&"4".equals(allocated(1)),"creating task does not overwrite unknown project quantity");
   rejected(owner,prepareBody(owner,1),400);
   var declared=edit(owner,1);declared.put("total_count","6");write(owner,map("action","project.save","project",declared));check("6".equals(total(1)),"owner can supply declared quantity independently");
-  rejected(outsider,map("action","project.save","project",edit(owner,1)),403);rejected(admin,prepareBody(owner,1),403);
+  rejected(outsider,map("action","project.save","project",edit(owner,1)),403);
+  for(var manager:List.of(admin,api.memberById(12),api.memberById(9),api.memberById(10))){
+   check(Boolean.TRUE.equals(project(manager,1).get("can_confirm_quantities")),"management can verify another owner's project");
+  }
+  check(Boolean.TRUE.equals(project(owner,1).get("can_confirm_quantities")),"owner retains confirmation");
+  check(Boolean.FALSE.equals(project(executor,1).get("can_confirm_quantities")),"executor cannot confirm");
+  var adminReview=prepare(admin,1);
+  for(var person:List.of(executor,outsider,api.memberById(8),api.memberById(6),api.memberById(11))){
+   rejected(person,prepareBody(owner,1),403);
+   rejected(person,second(1,adminReview),403);
+  }
+  rejected(api.memberById(9),second(1,adminReview),409);
+  rejected(owner,second(1,adminReview),409);
+  check("6".equals(total(1))&&!confirmed(1),"confirmation steps cannot be shared across people");
+  
   rejected(owner,map("action","project.quantities.confirm","id",1,"expected_version",obj(project(owner,1).get("quantity_check")).get("version"),"acknowledge_difference",true),409);
   var review=prepare(owner,1);check(Boolean.TRUE.equals(review.get("mismatch"))&&"-2".equals(review.get("difference")),"first confirmation reports exact mismatch");
   check("6".equals(total(1))&&!confirmed(1),"first confirmation changes neither project quantity nor final confirmation");
@@ -62,14 +76,16 @@ public final class WorkLocalRegression {
   var wrong=edit(owner,1);wrong.put("total_count","99");write(owner,map("action","project.save","project",wrong));
   for(var task:tasks(1)){write(api.memberById(WorkRules.id(task.get("assignee_id"))),map("action","task.submit","id",task.get("id")));write(owner,map("action","task.review","id",task.get("id"),"decision","approve"));}
   write(owner,map("action","project.link","id",1,"link","https://example.com/preview"));rejected(admin,map("action","project.complete","id",1),409);
-  confirm(owner,1);check("11".equals(total(1))&&confirmed(1),"daily review remains available during quantity mismatch; owner can explicitly accept correct sum");
-  write(admin,map("action","project.complete","id",1));check("已完成".equals(project(owner,1).get("status")),"final project archive still requires completed review and owner confirmation");
+  confirm(admin,1);check("11".equals(total(1))&&confirmed(1),"admin can accept the correct sum for another owner");
+  check("QA1".equals(obj(project(owner,1).get("quantity_check")).get("checked_by")),"owner sees actual manager after refresh");
+  write(admin,map("action","project.complete","id",1));check("已完成".equals(project(owner,1).get("status")),"final project archive still requires completed review and quantity confirmation");
   var correction=edit(owner,1);var first=tasks(1).stream().filter(t->WorkRules.id(t.get("assignee_id"))==3).findFirst().orElseThrow();long taskId=WorkRules.id(first.get("id"));
   correction.put("project_tasks",tasks(1).stream().map(t->{var r=new LinkedHashMap<>(t);if(WorkRules.id(t.get("id"))==taskId){r.put("title","历史数量补正");r.put("quantity","7");r.put("assignee_id",4);r.put("assignee_ids",List.of());r.put("due_at","2026-10-30T18:00");}return r;}).toList());write(owner,map("action","project.save","project",correction));
   check("11".equals(total(1))&&"13".equals(allocated(1))&&!confirmed(1)&&tasks(1).stream().allMatch(t->"已完成".equals(t.get("status"))),"completed corrections preserve archive state and require new quantity confirmation");
   var removal=edit(owner,1);removal.put("project_tasks",tasks(1).stream().filter(t->WorkRules.id(t.get("id"))!=taskId).toList());removal.put("deleted_task_ids",List.of(taskId));write(owner,map("action","project.save","project",removal));
   check("11".equals(total(1))&&"6".equals(allocated(1)),"deletion only changes task sum");var archive=rows(project(owner,1),"deleted_tasks").get(0);
-  rejected(executor,map("action","project.task.restore","id",archive.get("archive_id")),403);write(owner,map("action","project.task.restore","id",archive.get("archive_id")));check("13".equals(allocated(1))&&"11".equals(total(1)),"restore does not silently rewrite declared quantity");confirm(owner,1);
+  rejected(executor,map("action","project.task.restore","id",archive.get("archive_id")),403);write(owner,map("action","project.task.restore","id",archive.get("archive_id")));check("13".equals(allocated(1))&&"11".equals(total(1)),"restore does not silently rewrite declared quantity");confirm(api.memberById(9),1);
+  check(confirmed(1)&&"QA9".equals(rows(project(owner,1),"quantity_history").get(0).get("actor_name")),"supervisor can verify archived corrections");
   var empty=edit(owner,1);empty.put("project_tasks",List.of());empty.put("deleted_task_ids",tasks(1).stream().map(t->t.get("id")).toList());write(owner,map("action","project.save","project",empty));check("13".equals(total(1))&&"0".equals(allocated(1)),"deleting last task preserves declared count and exposes zero task sum");
   for(var row:rows(project(owner,1),"deleted_tasks"))write(owner,map("action","project.task.restore","id",row.get("archive_id")));check(!confirmed(1),"restoring identical data cannot resurrect previous confirmation");
   var groupProject=map("code","QA-B","name","共同任务","owner_id",5,"reviewer_id",8,"priority","中","status","进行中","total_count","10","start_date","2026-10-26");long sharedProjectId=WorkRules.id(write(admin,map("action","project.save","project",groupProject)).get("saved_project_id"));
@@ -93,7 +109,11 @@ public final class WorkLocalRegression {
   write(outsider,splitBody);
   var splitRows=tasks(sharedProjectId);check(splitRows.size()==2&&splitRows.stream().noneMatch(WorkRules::isSharedTask)&&"10".equals(allocated(sharedProjectId)),"legacy split preserves total without duplicated work");
   check(splitRows.stream().allMatch(t->"已完成".equals(t.get("status"))&&!WorkRules.str(t.get("reviewed_at")).isBlank()),"legacy split preserves completion and reviewer history");
-  check(!confirmed(sharedProjectId),"structural split requires owner quantity recheck");
+  check(!confirmed(sharedProjectId),"structural split requires quantity recheck");
+  rejected(owner,prepareBody(outsider,sharedProjectId),403);
+  confirm(api.memberById(10),sharedProjectId);
+  check(confirmed(sharedProjectId)&&"QA10".equals(obj(project(outsider,sharedProjectId).get("quantity_check")).get("checked_by")),"coordinator can verify other projects");
+  System.out.println("PASS: management and project owners, restricted roles, same-actor steps, audit signer and archive");
   rejected(outsider,splitBody,409);check(tasks(sharedProjectId).size()==2,"repeat split cannot duplicate tasks");
   var splitPerf=write(api.memberById(6),map("action","performance.read"));check(rows(splitPerf,"tasks").size()==1&&"7".equals(rows(splitPerf,"tasks").get(0).get("quantity")),"member sees only personal split amount");
   try(var db=new WorkDb(url)){check(db.one("SELECT id FROM work_task_splits WHERE original_task_id=?",team.get("id"))!=null,"original group snapshot retained for audit");}

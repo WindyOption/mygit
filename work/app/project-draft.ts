@@ -24,7 +24,7 @@ export function projectWithNewTask(form:any,draft:any,members:{id:number;name:st
 
 export function compareProjectQuantities(declared:unknown,allocated:unknown){
  const target=quantityAmount(declared),actual=quantityAmount(allocated);
- if(String(declared??'').trim()==='')return {warning:'项目总张数未填写，请负责人补填后核对',mismatch:true};
+ if(String(declared??'').trim()==='')return {warning:'项目总张数未填写，请补填后核对',mismatch:true};
  if(target===null||actual===null)return {warning:'有数量格式需要补正，暂不能核对汇总',mismatch:true};
  const diff=actual-target;
  return {warning:diff===0n?'':`数量不一致：项目登记 ${quantityText(target)} 张，任务合计 ${quantityText(actual)} 张，${diff>0n?'多':'少'} ${quantityText(diff<0n?-diff:diff)} 张`,mismatch:diff!==0n};

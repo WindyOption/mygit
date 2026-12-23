@@ -61,6 +61,11 @@ public final class WorkRules {
         return canAllocate(member) || owns(member, project);
     }
 
+    public static boolean canConfirmQuantities(Map<String, Object> member, Map<String, Object> project) {
+        return project != null && internal(member) && truthy(member.get("active"))
+                && (hasRole(member, "admin", "coordinator", "supervisor") || owns(member, project));
+    }
+
     public static boolean canClose(Map<String, Object> member) {
         return hasRole(member, "admin", "supervisor");
     }

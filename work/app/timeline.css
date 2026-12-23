@@ -1,0 +1,41 @@
+.timeline { --name-width:190px; background:#fff; border:1px solid var(--line); border-radius:14px; padding:18px; min-width:0; }
+.timeline-top,.timeline-scroll-tools,.timeline-legend { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.timeline-top { justify-content:space-between; margin-bottom:15px; }
+.timeline-top small,.timeline-legend,.timeline-scroll-tools,.timeline-empty { font-size:12px; color:#54685f; }
+.timeline-top small { display:block; margin-top:3px; }
+.timeline-legend { gap:15px; }
+.timeline-legend span:before { content:''; display:inline-block; width:8px; height:8px; border-radius:3px; background:#2d8a69; margin-right:5px; }
+.timeline-legend span:nth-child(2):before { background:#71879a; }
+.timeline-legend span:nth-child(3):before { background:#c84949; }
+.timeline-scroll-tools { margin-bottom:12px; font-size:14px; }
+.timeline-scroll-tools button,.timeline-scroll-tools input { padding:6px 10px; border:1px solid var(--line); background:white; border-radius:6px; cursor:pointer; color:var(--ink); }
+.timeline-scroll-tools button:disabled { opacity:.4; cursor:default; }
+.timeline-scroll-tools .jump-today,.timeline-scroll-tools button:enabled:hover { background:#edf6f2; color:var(--green); border-color:#bfdace; }
+.gantt-scroll { max-height:70vh; overflow:auto; overscroll-behavior-x:contain; border:1px solid var(--line); border-radius:10px; }
+.gantt-head,.gantt-row { display:flex; width:max-content; position:relative; }
+.gantt-head { height:48px; background:#f5f7f6; position:sticky; top:0; z-index:5; }
+.gantt-row { min-height:58px; border-top:1px solid var(--line); }
+.gantt-head>b,.gantt-name { position:sticky; left:0; z-index:3; width:var(--name-width); padding:10px 12px; border-right:1px solid var(--line); box-shadow:2px 0 3px #203d2910; background:#fff; text-align:left; }
+.gantt-head>b { background:#f5f7f6; font-size:14px; align-content:center; }
+.gantt-name b { display:block; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gantt-name small { display:block; color:#63766c; font-size:11px; margin-top:3px; overflow-wrap:anywhere; }
+button.gantt-name { cursor:pointer; }
+button.gantt-name:hover b { color:var(--green); text-decoration:underline; }
+.calendar-track { position:relative; display:flex; align-items:center; background-image:repeating-linear-gradient(90deg,transparent 0 240px,#67817310 240px 336px),repeating-linear-gradient(90deg,transparent 0 47px,#e8eeea 47px 48px); }
+.calendar-track time,.today-column { position:absolute; width:48px; text-align:center; font-size:12px; color:#54635d; }
+.calendar-track time small { display:block; font-size:11px; }
+.calendar-track time[aria-current] { color:var(--green); font-weight:700; }
+.today-column { inset-block:0; background:#cfeee078; border-inline:1px solid #c2dfd1; }
+.calendar-note,.gantt-bar span { position:sticky; left:calc(var(--name-width) + 6px); padding:0 5px; white-space:nowrap; }
+.calendar-note { color:var(--muted); font-size:12px; }
+.gantt-bar { position:absolute; height:26px; line-height:26px; border-radius:6px; background:#2d8a69; color:#fff; font-size:10px; overflow:clip; }
+.gantt-bar.待开始 { background:#71879a; }
+.timeline .gantt-row .gantt-bar.加急 { background:#c84949; }
+@media (max-width:700px) {
+  .timeline { --name-width:115px; padding:10px; }
+  .timeline-scroll-tools { gap:4px; font-size:12px; }
+  .timeline-scroll-tools button { padding:8px 6px; }
+  .gantt-name,.gantt-head>b { padding:8px; }
+}
+
+.timeline-empty { margin:12px 0 0; }
